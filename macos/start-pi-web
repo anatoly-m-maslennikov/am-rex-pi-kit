@@ -1,0 +1,11 @@
+#!/bin/bash
+set -e
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/rex-pi-web-kit/env.sh"
+if [[ -f $config ]]; then
+  source "$config"
+fi
+
+# Never expose the Pi Web backend directly to the network.
+unset REX_BLOCK REX_SESSION
+exec "${PI_WEB_BIN:-pi-web}" --hostname 127.0.0.1 --port 30141 --no-open

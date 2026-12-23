@@ -1,0 +1,32 @@
+#!/bin/bash
+# Keep Pi Web up only while this user's Rex macOS client is running.
+set -u
+launcher="$(dirname "$0")/start-pi-web"
+pid=
+
+rex_is_running() {
+  /usr/bin/pgrep -u "$EUID" -f '(^|/)Rex\.app/Contents/MacOS/Rex([[:space:]]|$)' >/dev/null
+}
+
+stop_child() {
+  if [[ -n $pid ]]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    pid=
+  fi
+}
+
+trap 'exit 0' HUP INT TERM
+trap stop_child EXIT
+
+while true; do
+  if rex_is_running; then
+    "$launcher" &
+    pid=$!
+    while rex_is_running && kill -0 "$pid" 2>/dev/null; do
+      sleep 2
+    done
+    stop_child
+  fi
+  sleep 2
+done

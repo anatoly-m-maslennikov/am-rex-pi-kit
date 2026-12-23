@@ -1,15 +1,34 @@
-# Rex ↔ Pi Web Sync
+# Rex Pi Web Kit
 
-A local Rex terminal companion for **Pi Web** (`@agegr/pi-web`), not a plugin inside Pi's native TUI or the separate `/webui` mirror. It keeps Pi Web as the only agent runtime for an attached chat. The browser keeps its regular session picker, and the Rex client reads and sends through the same Pi Web server. It doesn't launch `pi` or write session files itself.
+Run **Pi Web** (`@agegr/pi-web`) alongside Rex on macOS, with no server tab. The kit also includes an optional terminal companion for attaching to the same sessions as the browser. It is not the separate Pi `/webui` extension.
 
-## Use
+## Install the macOS integration
+
+1. Install Pi Web and Node.js. For the upstream build, a pinned option is `npm install -g @agegr/pi-web@0.23.0`. The optional [subagent reports patch](https://github.com/anatoly-m-maslennikov/pi-web-subagent-reports) is maintained separately.
+2. If needed, create `${XDG_CONFIG_HOME:-$HOME/.config}/rex-pi-web-kit/env.sh` with `PI_WEB_BIN=/absolute/path/to/pi-web` to select your installed build. Keep any `PI_WEB_ALLOWED_HOSTS` or `PI_WEB_PASSWORD` exports in that local file, not this repository.
+3. From the kit checkout, run:
+
+   ```sh
+   bash macos/install.sh
+   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.pi-web.plist"
+   ```
+
+   If a `local.pi-web` job is already loaded, wait for active Pi Web work to finish, run `launchctl bootout "gui/$(id -u)/local.pi-web"`, then bootstrap the new definition. Stop any separate Pi Web server already using port 30141 first.
+
+The macOS LaunchAgent watches for **Rex.app**, not the Rex server. Pi Web starts when the app opens, restarts on exit while the app is open, and stops after the app quits. The backend listens only on `127.0.0.1:30141`. If you already use Tailscale Serve to proxy that port, the URL is unchanged. Logs are in `~/Library/Logs/pi-web.log` and `~/Library/Logs/pi-web.error.log`.
+
+To uninstall, boot out `local.pi-web` as above and remove its plist from `~/Library/LaunchAgents`. This does not touch Pi session files.
+
+## Use the terminal companion
+
+Pi Web remains the only agent runtime for an attached chat. The companion reads and sends through the same server as the browser; it doesn't launch `pi` or write session files itself.
 
 Keep Pi Web running and exit any **native Pi terminal for that same session** before attaching. Other sessions can still run in native Pi.
 
 ```sh
-node ~/Documents/My_Repos/rex-pi-web-sync/rex-pi-web.mjs list
-node ~/Documents/My_Repos/rex-pi-web-sync/rex-pi-web.mjs list project-name
-node ~/Documents/My_Repos/rex-pi-web-sync/rex-pi-web.mjs attach SESSION_ID
+node rex-pi-web.mjs list
+node rex-pi-web.mjs list project-name
+node rex-pi-web.mjs attach SESSION_ID
 ```
 
 Run `attach` in Rex, then select the same session in Pi Web and send from either interface. `attach` needs the full ID. Use `/history` to reprint the recent history, `/retry` to send an unsent draft after reviewing the history, and `/quit` or Ctrl+C to detach. If a send timed out, check the browser before `/retry`; it may already have been accepted.
