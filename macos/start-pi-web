@@ -1,6 +1,10 @@
 #!/bin/bash
 set -e
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+defaults="$HOME/.local/share/rex-pi-web-kit/playbook-web.env"
+if [[ -f $defaults ]]; then
+  source "$defaults"
+fi
 config="${XDG_CONFIG_HOME:-$HOME/.config}/rex-pi-web-kit/env.sh"
 if [[ -f $config ]]; then
   source "$config"

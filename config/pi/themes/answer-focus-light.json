@@ -1,0 +1,33 @@
+{
+  "$schema": "https://pi.dev/schemas/theme.schema.json",
+  "name": "answer-focus-light",
+  "appearance": "light",
+  "vars": {
+    "answer": "#191d26", "secondary": "#656c79", "quiet": "#727987",
+    "accent": "#606d86", "blue": "#305e9d", "green": "#3c7054",
+    "red": "#963f4a", "yellow": "#795621"
+  },
+  "colors": {
+    "text": "answer", "muted": "secondary", "dim": "quiet", "accent": "accent",
+    "border": "#a1a8b8", "borderAccent": "#7b87a0", "borderMuted": "#b3b7c2",
+    "success": "green", "error": "red", "warning": "yellow",
+    "thinkingText": "quiet", "selectedBg": "#e1e6f0",
+    "scrollbarTrack": "#e8eaf0", "scrollbarThumb": "#a4abba",
+    "searchMatchBg": "#f1e4b8", "searchMatchText": "answer",
+    "userMessageBg": "#edf0f5", "userMessageText": "secondary",
+    "customMessageBg": "#eef0f5", "customMessageText": "secondary", "customMessageLabel": "quiet",
+    "toolPendingBg": "#eef0f4", "toolSuccessBg": "#eaf0ed", "toolErrorBg": "#f3ecee",
+    "toolTitle": "secondary", "toolOutput": "secondary",
+    "mdHeading": "answer", "mdLink": "blue", "mdLinkUrl": "secondary", "mdCode": "#674785",
+    "mdCodeBlock": "#3f6650", "mdCodeBlockBorder": "quiet", "mdQuote": "#505766",
+    "mdQuoteBorder": "quiet", "mdHr": "quiet", "mdListBullet": "#5e6d8b",
+    "toolDiffAdded": "#4d735b", "toolDiffRemoved": "#8e5760", "toolDiffContext": "quiet",
+    "syntaxComment": "secondary", "syntaxKeyword": "blue", "syntaxFunction": "yellow",
+    "syntaxVariable": "#366c7b", "syntaxString": "green", "syntaxNumber": "#71538c",
+    "syntaxType": "#6d5286", "syntaxOperator": "#505766", "syntaxPunctuation": "#505766",
+    "thinkingOff": "#a4a9b6", "thinkingMinimal": "#9ba8bc", "thinkingLow": "#8c9fbd",
+    "thinkingMedium": "#a39ac2", "thinkingHigh": "#b19ac6", "thinkingXhigh": "#ba94ae",
+    "thinkingMax": "#c29398", "bashMode": "#7da48e"
+  },
+  "export": { "pageBg": "#fafbfc", "cardBg": "#eef0f5", "infoBg": "#f4ecd6" }
+}

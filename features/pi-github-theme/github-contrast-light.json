@@ -1,0 +1,33 @@
+{
+  "$schema": "https://pi.dev/schemas/theme.schema.json",
+  "name": "github-contrast-light",
+  "appearance": "light",
+  "vars": {
+    "fg": "#15191d", "secondary": "#535d68", "quiet": "#626d78",
+    "blue": "#0349a5", "green": "#116329", "red": "#a40e26",
+    "amber": "#6b4600", "purple": "#6639ba", "cyan": "#05506a",
+    "base": "#ffffff", "panel": "#f6f8fa", "edge": "#6e7781"
+  },
+  "colors": {
+    "accent": "blue", "border": "edge", "borderAccent": "blue", "borderMuted": "#8c959f",
+    "text": "fg", "muted": "secondary", "dim": "quiet", "thinkingText": "secondary",
+    "success": "green", "error": "red", "warning": "amber",
+    "selectedBg": "#dbeafe", "scrollbarTrack": "#d8dee4", "scrollbarThumb": "edge",
+    "searchMatchBg": "#fae17d", "searchMatchText": "fg",
+    "userMessageBg": "#e7f1ff", "userMessageText": "#0a111a",
+    "customMessageBg": "panel", "customMessageText": "quiet", "customMessageLabel": "secondary",
+    "toolPendingBg": "panel", "toolSuccessBg": "#f1f6f2", "toolErrorBg": "#faf3f4",
+    "toolTitle": "secondary", "toolOutput": "quiet",
+    "mdHeading": "fg", "mdLink": "blue", "mdLinkUrl": "secondary", "mdCode": "cyan",
+    "mdCodeBlock": "fg", "mdCodeBlockBorder": "edge", "mdQuote": "secondary",
+    "mdQuoteBorder": "edge", "mdHr": "edge", "mdListBullet": "blue",
+    "toolDiffAdded": "green", "toolDiffRemoved": "red", "toolDiffContext": "secondary",
+    "syntaxComment": "quiet", "syntaxKeyword": "red", "syntaxFunction": "purple",
+    "syntaxVariable": "#953800", "syntaxString": "#0a3069", "syntaxNumber": "blue",
+    "syntaxType": "green", "syntaxOperator": "fg", "syntaxPunctuation": "secondary",
+    "thinkingOff": "edge", "thinkingMinimal": "quiet", "thinkingLow": "blue",
+    "thinkingMedium": "cyan", "thinkingHigh": "purple", "thinkingXhigh": "amber",
+    "thinkingMax": "red", "bashMode": "green"
+  },
+  "export": { "pageBg": "base", "cardBg": "panel", "infoBg": "#edf5ff" }
+}

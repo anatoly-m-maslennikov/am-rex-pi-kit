@@ -1,0 +1,27 @@
+case"code":{
+    const indent=this.theme.codeBlockIndent??"  ";
+    let codeLines;
+    if(this.theme.highlightCode){
+      const key=`${token.lang??""}\0${token.text}`;
+      codeLines=this.blockHighlightedCode?.get(key);
+      if(!codeLines){codeLines=this.theme.highlightCode(token.text,token.lang);this.blockHighlightedCode?.set(key,codeLines);}
+    }else{codeLines=token.text.split("\n").map(line=>this.theme.codeBlock(line));}
+    if(width<8){for(const line of codeLines)lines.push(line);}
+    else{
+      const border=text=>this.theme.codeBlockBorder(text);
+      const lang=String(token.lang??"").match(/^[A-Za-z0-9_+.#-]+/)?.[0]??"";
+      const prefix=visibleWidth(indent)<width-4?indent:"";
+      const preferred=codeLines.reduce((max,line)=>Math.max(max,visibleWidth(prefix+line)),Math.max(14,lang.length+2));
+      const inner=Math.min(width-4,preferred);
+      const label=lang?` ${lang.slice(0,inner)} `:"";
+      lines.push(border(`┌${label}${"─".repeat(inner+2-label.length)}┐`));
+      for(const line of codeLines){
+        for(const row of wrapTextWithAnsi(prefix+line,inner)){
+          lines.push(border("│")+" "+row+" ".repeat(Math.max(0,inner-visibleWidth(row))+1)+border("│"));
+        }
+      }
+      lines.push(border(`└${"─".repeat(inner+2)}┘`));
+    }
+    if(nextTokenType&&nextTokenType!=="space")lines.push("");
+    break;
+}

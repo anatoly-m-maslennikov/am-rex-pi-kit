@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Open archived Pi conversations in Rex; native Rex restore handles live panes."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from uuid import UUID
+
+
+def rex(*args):
+    return json.loads(subprocess.check_output(["rex", "--autostart=false", *args], text=True))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-s", "--session", help="destination Rex session (default: current pane's session)")
+    parser.add_argument("--sessions-dir", type=Path, default=Path(
+        os.environ.get("PI_CODING_AGENT_SESSION_DIR") or Path(
+            os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent"
+        ) / "sessions"), help="Pi session store to scan")
+    parser.add_argument("--apply", action="store_true", help="open tabs; without this, preview only")
+    args = parser.parse_args()
+
+    root = args.sessions_dir.expanduser().resolve(strict=True)
+    if not root.is_dir():
+        parser.error(f"not a directory: {root}")
+    destination = args.session or rex("whoami", "--json").get("session_id")
+    if not destination:
+        parser.error("use -s SESSION or run inside the destination Rex pane")
+    destination = rex("session", "inspect", destination, "--json")["session_id"]
+    pi = shutil.which("pi")
+    if not pi:
+        parser.error("pi is not on PATH")
+
+    # Check every Rex session, not just the destination, before reopening a chat.
+    live_ids = set()
+    tab_labels = set()
+    for session in rex("session", "ls", "--json")["sessions"]:
+        sid = session["session_id"]
+        windows = rex("session", "inspect", sid, "--json")["windows"]
+        tab_labels.update(w.get("label") for w in windows)
+        for block in rex("block", "ls", "-s", sid, "--json")["blocks"]:
+            if block.get("flavor") != "com.superlogical.terminal.shell":
+                continue
+            resume = rex("block", "call", "-s", sid, "-b", block["block_id"], "program_resume_records")
+            for record in resume.get("records") or []:
+                command = record.get("command") or []
+                if record.get("program") == "pi" and "--session" in command:
+                    index = command.index("--session") + 1
+                    if index < len(command):
+                        live_ids.add(command[index])
+
+    pending = []
+    for path in sorted(root.rglob("*.jsonl")):
+        try:
+            with path.open(encoding="utf-8") as stream:
+                header = json.loads(stream.readline())
+            if not isinstance(header, dict) or header.get("type") != "session":
+                raise ValueError("not a Pi session header")
+            session_id = str(UUID(header["id"]))
+            cwd = Path(header["cwd"])
+            if not cwd.is_absolute() or not cwd.is_dir():
+                raise ValueError("original project folder is unavailable")
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError) as error:
+            print(f"Skip {path.name}: {error}", file=sys.stderr)
+            continue
+        label = f"Pi {session_id}"
+        if session_id in live_ids or label in tab_labels:
+            continue
+        tab_labels.add(label)
+        pending.append((label, cwd, path))
+
+    print(f"{len(pending)} archived Pi session(s) to open in {destination}", flush=True)
+    for label, cwd, path in pending:
+        print(f"  {label}  {cwd}", flush=True)
+        if args.apply:
+            created = rex("window", "new", "-s", destination, "-c", str(cwd),
+                          "--focus=false", "--keep-open", "--json", label,
+                          "--", pi, "--session", str(path))
+            print(f"    opened {created['window_id']}", flush=True)
+    if pending and not args.apply:
+        print("Preview only. Re-run with --apply to open the tabs.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
+        raise SystemExit(f"rex-restore-pi: {error}") from None

@@ -1,8 +1,27 @@
-# Rex Pi Web Kit
+# AMM Rex Pi Kit
 
-Run **Pi Web** (`@agegr/pi-web`) alongside Rex on macOS, with no server tab. The kit also includes an optional terminal companion for attaching to the same sessions as the browser. It is not the separate Pi `/webui` extension.
+A portable macOS setup for Rex and Pi, with optional phone access through Pi Web. See [Setup](SETUP.md) for prerequisites, installer options, and verification.
 
-## Install the macOS integration
+```sh
+./install.sh                # Preview the terminal setup
+./install.sh --apply        # Install the terminal setup
+./install-web.sh --apply    # Optional: build Pi Web and install its watcher without starting it
+```
+
+## Features
+
+| Area | What the kit provides |
+|---|---|
+| **Rex** | **⌘T** opens a tab in the focused pane’s directory. Native Pi’s `/name` updates the Rex tab label. Quiet login and Rex-only Kitty previews for Superfile are included. |
+| **Pi floats** | `/btw [question]` opens a fresh, read-only Rex float with a short excerpt of the main conversation. `/fork` opens a separate saved copy of the conversation in a Rex float. |
+| **Pi shortcuts** | **Ctrl+Enter** submits or steers; **Enter** queues; **⌘⇧R** restores the queue. **Ctrl+R** opens the tree; **⌘⇧K/J** jumps between messages; **⌘⇧F** searches; **⌘⇧E** jumps to the end. **Ctrl+M** opens the model picker and **Ctrl+Shift+M** cycles effort. Double-Esc is disabled. |
+| **Diagnostics and UI** | The pi-lens widget starts hidden, with diagnostics still enabled. Local pi-lens and pi-goal fixes are included as optional patches. The kit also includes Pi themes, optional renderer tweaks, and a 50,000-token compaction reserve for `openai-codex/gpt-6.2-sol`. |
+| **Pi Web** | Phone access uses the same native Pi process for registered Rex chats, with no dedicated server tab. The loopback listener runs only while Rex.app is open. Deep chats still sync their active transcript, without the browser branch tree. Browser-owned chats can open a companion tab in a uniquely matching Rex session. |
+| **Global quote paste** | The optional Karabiner and Swift helper turns **⌘⇧V** into Markdown quote-paste, adds two trailing newlines, and restores the clipboard. No Pi or Rex extension is needed. |
+
+The installers don’t copy chat history or credentials, configure Tailscale, or restart existing services. Karabiner and the local source patches are not applied automatically.
+
+## Manual Pi Web integration
 
 1. Install Pi Web and Node.js. For the upstream build, a pinned option is `npm install -g @agegr/pi-web@0.23.0`. The optional [subagent reports patch](https://github.com/anatoly-m-maslennikov/pi-web-subagent-reports) is maintained separately.
 2. If needed, create `${XDG_CONFIG_HOME:-$HOME/.config}/rex-pi-web-kit/env.sh` with `PI_WEB_BIN=/absolute/path/to/pi-web` to select your installed build. Keep any `PI_WEB_ALLOWED_HOSTS` or `PI_WEB_PASSWORD` exports in that local file, not this repository.
@@ -37,10 +56,47 @@ Requires a current Node.js with native `fetch` (Node 22+ recommended) and the lo
 
 This client displays text from Pi Web's recent transcript and refreshes about every 2.5 seconds; it doesn't render live token deltas, file previews, or extension dialogs. Keep the browser for those and branch selection. Before a terminal send it verifies the displayed leaf against a fresh snapshot and preserves the draft if they differ. The check isn't atomic with send (Pi Web's current API doesn't take an expected leaf), so avoid switching branches in the browser at the exact moment you send. Another native Pi process can still modify the same log externally; this client doesn't lock it.
 
+## Automatically open new Pi Web chats in Rex (optional)
+
+Name each Rex session exactly after its project folder. After the first real user message in a new Pi Web chat, the integration opens a background tab in the uniquely matching Rex session. It uses Pi Web's project root for the match and the chat's working directory for the tab. Blank drafts, reopened chats, native Pi chats, and projects without a unique match don't open tabs. Each tab attaches to the same chat through the companion, not a separate `pi` process.
+
+Apply `patches/pi-web-0.24.1-rex-new-chat.patch` to the Pi Web 0.24.1 source and rebuild it. Install the kit as above, and make the companion available as `~/.local/bin/rex-pi-web` (or set `REX_PI_WEB_COMPANION` to its absolute executable path). In the kit's local `env.sh`, select the patched build as described above and add:
+
+```sh
+export REX_PI_WEB_ON_NEW_CHAT="$HOME/.local/share/rex-pi-web-kit/rex-pi-web-route.mjs"
+# Set this if Rex is not on the launcher's PATH:
+# export REX_PI_WEB_REX_BIN="/absolute/path/to/rex"
+```
+
+If Pi Web requires a password, arrange for the companion executable to load `PI_WEB_PASSWORD` from your local configuration; don't pass it through Rex tab arguments. Remove `REX_PI_WEB_ON_NEW_CHAT` to disable routing on the next Pi Web start. The Tailscale URL and Rex.app lifecycle are unchanged.
+
+## Sync portable files from a live setup
+
+The live setup is the source of truth. See [features/](features/) for the copies, organized one feature per folder. The sync script previews by default and copies only allowlisted files when you pass `--apply`. It never writes back to the live setup, commits, or pushes. It excludes full shell profiles, session logs, LaunchAgent settings, credentials, and local service configuration. An automated privacy check rejects common private values; review the diff before publishing.
+
+```sh
+python3 scripts/sync-from-live.py
+python3 scripts/sync-from-live.py --apply
+```
+
+## Open a native Rex chat from the Pi Web picker (optional)
+
+This bridge is separate from the terminal companion. Pi Web keeps its catalog and normal browser-owned chats. Selecting a chat already open in a registered **native Pi in Rex** opens its browser mirror in the picker instead of starting a second Pi runtime. If the mirror is temporarily unavailable, Pi Web refuses the duplicate rather than taking over.
+
+For Pi Web 0.24.1, apply `patches/pi-web-0.24.1-rex-owner.patch`, copy `rex-native-owner.mjs` into `lib/`, and copy the `native-bridge/` templates into `components/RexNativeGate.tsx` and `app/api/rex-native/[...parts]/route.ts`. Rebuild Pi Web. Test against the pinned `@kkkiio/pi-web-ui` 0.4.0 build: copy it to a local Pi package, apply `patches/pi-web-ui-0.4.0-rex-owner.patch`, copy `rex-native-owner.mjs` into its `extensions/`, and copy `native-relay-browser.js` into its `dist/` as `rex-native-relay.js`. Configure Pi to load that local mirror **instead of** the npm extension, and set `REX_NATIVE_MIRROR_DIST` in the launcher's local `env.sh` to that package's `dist/`.
+
+The native mirror listens on a private loopback port. Browser requests go through Pi Web's existing origin and authentication checks; there's no new public port or URL. Existing native Rex Pi panes need one idle `/reload` after installation. The bridge does not take over an already running turn or move web-owned chats into native Pi. Until a native pane has registered, the picker cannot recognize it. Choose a single interface when running an unregistered chat.
+
+To smoke-test the staged builds with a disposable Pi terminal and no provider traffic:
+
+```sh
+python3 native-bridge/smoke.py /path/to/built-pi-web /path/to/adapted-pi-web-ui
+```
+
 ## Tests
 
 ```sh
-node --test --test-timeout=10000 rex-pi-web.test.mjs
+node --test --test-timeout=10000 rex-pi-web*.test.mjs
 ```
 
-Tests use a disposable mock Pi Web server: no model requests, no changes to existing chats.
+Tests use mock Pi Web and Rex responses: no model requests, no changes to existing chats or tabs.

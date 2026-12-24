@@ -1,0 +1,14 @@
+{
+  "app.message.followUp": "enter",
+  "app.session.tree": "ctrl+r",
+  "app.message.dequeue": "super+shift+r",
+  "tui.input.submit": "ctrl+enter",
+  "app.model.select": "ctrl+m",
+  "app.thinking.cycle": "ctrl+shift+m",
+  "tui.input.newLine": ["shift+enter", "ctrl+j"],
+  "tui.altScreen.previousPrompt": ["super+shift+k", "ctrl+shift+up", "ctrl+up"],
+  "tui.altScreen.nextPrompt": ["super+shift+j", "ctrl+shift+down", "ctrl+down"],
+  "tui.altScreen.search": ["super+shift+f", "ctrl+shift+f"],
+  "tui.altScreen.bottom": "super+shift+e",
+  "tui.editor.cursorLineEnd": ["end", "ctrl+e"]
+}

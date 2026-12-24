@@ -1,0 +1,8 @@
+#!/bin/bash
+set -e
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/rex-pi-web-kit/env.sh"
+if [[ -f $config ]]; then
+  source "$config"
+fi
+exec node "$HOME/.local/share/rex-pi-web-kit/rex-pi-web.mjs" "$@"

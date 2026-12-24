@@ -1,0 +1,88 @@
+diff --git a/components/MessageView.test.mjs b/components/MessageView.test.mjs
+index a4a901a..6d70429 100644
+--- a/components/MessageView.test.mjs
++++ b/components/MessageView.test.mjs
+@@ -921,6 +921,29 @@ test("collapses a displayed custom message from its header alone", () => {
+   );
+ });
+ 
++test("shows a readable subagent notification with metadata hidden by default", () => {
++  const message = {
++    role: "custom",
++    customType: "subagent-notification",
++    display: true,
++    timestamp: Date.now(),
++    content: "<task-notification>\n<task-id>internal-id</task-id>\n<status>Wrapped up (turn limit)</status>\n<summary>Agent stopped</summary>\n</task-notification>",
++    details: {
++      description: "Bind opener through DuckDB ABI",
++      status: "steered",
++      id: "internal-id",
++      outputFile: "/tmp/internal.output",
++      resultPreview: "Implemented the `bridge`.",
++    },
++  };
++  const html = renderMessage(message);
++  assert.match(html, /Bind opener through DuckDB ABI · Wrapped up \(turn limit\)/);
++  assert.match(html, /Implemented the <code[^>]*>bridge<\/code>/);
++  assert.match(html, /Show details/);
++  assert.doesNotMatch(html, /task-notification|internal-id|internal\.output/);
++  assert.match(renderMessage({ ...message, details: undefined }), /internal-id/);
++});
++
+ test("renders custom-message images as buttons that open a larger preview", () => {
+   const html = renderMessage({
+     role: "custom",
+diff --git a/components/MessageView.tsx b/components/MessageView.tsx
+index 70b6f7d..61e8d61 100644
+--- a/components/MessageView.tsx
++++ b/components/MessageView.tsx
+@@ -2007,13 +2007,26 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
+   const [contentExpanded, setContentExpanded] = useState(true);
+   const [detailsExpanded, setDetailsExpanded] = useState(false);
+   const [hovered, setHovered] = useState(false);
+-  const text = getMessageText(message.content);
++  const rawText = getMessageText(message.content);
++  const details = message.details;
++  const notification = message.customType === "subagent-notification"
++    && details && typeof details === "object"
++    && "description" in details && typeof details.description === "string" && details.description.trim()
++    && "status" in details && typeof details.status === "string" && details.status.trim()
++    ? details : undefined;
++  const status = notification && (
++    rawText.match(/^<status>([^<>\r\n]+)<\/status>\r?\n<summary>/m)?.[1]
++    ?? String(notification.status).replace(/^./, (first) => first.toUpperCase())
++  );
++  const text = notification
++    ? ("resultPreview" in notification && typeof notification.resultPreview === "string" ? notification.resultPreview : "")
++    : rawText;
+   const images = getMessageImages(message.content);
+-  const hasDetails = message.details !== undefined;
+-  const detailsText = hasDetails ? safeJson(message.details) : "";
+-  const title = formatCustomType(message.customType);
++  const hasDetails = details !== undefined;
++  const detailsText = hasDetails ? safeJson(details) : "";
++  const title = notification ? `${notification.description} · ${status}` : formatCustomType(message.customType);
+   const time = formatTime(message.timestamp);
+-  const copyTarget = text || detailsText;
++  const copyTarget = rawText || detailsText;
+ 
+   return (
+     <div
+@@ -2061,7 +2074,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
+               textAlign: "left",
+             }}
+           >
+-            <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 650, flexShrink: 0 }}>
++            <span style={{ color: "var(--text-muted)", fontFamily: notification ? "inherit" : "var(--font-mono)", fontSize: notification ? 13 : 11, fontWeight: 650, flexShrink: notification ? 1 : 0, overflowWrap: "anywhere" }}>
+               {title}
+             </span>
+             {!contentExpanded && text && (
+@@ -2096,7 +2109,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
+                   })}
+                 </div>
+               )}
+-              {text ? <MarkdownBody className="markdown-custom-message" keepTextLayout cwd={cwd} onOpenFile={onOpenFile}>{text}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("i18n.noMessage")}</span>}
++              {text ? <MarkdownBody className="markdown-custom-message" keepTextLayout={!notification} cwd={cwd} onOpenFile={onOpenFile}>{text}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("i18n.noMessage")}</span>}
+             </div>
+ 
+             {hasDetails && detailsExpanded && (

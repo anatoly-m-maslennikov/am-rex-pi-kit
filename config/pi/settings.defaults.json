@@ -1,0 +1,53 @@
+{
+  "packages": [
+    "npm:@tintinweb/pi-subagents",
+    "npm:pi-subagents",
+    "npm:pi-mcp-adapter",
+    "npm:pi-context-view",
+    "npm:pi-review",
+    "npm:pi-goal",
+    "npm:pi-btw"
+  ],
+  "compaction": {
+    "modelOverrides": {
+      "openai-codex/gpt-6.2-sol": {
+        "reserveTokens": 50000
+      }
+    }
+  },
+  "extensions": [
+    "-builtin:mcp"
+  ],
+  "theme": "github-contrast-light/github-contrast-dark",
+  "markdown": {
+    "mermaid": "streaming"
+  },
+  "tuiMode": "fullscreen",
+  "defaultProvider": "openai-codex",
+  "defaultModel": "gpt-6.2-sol",
+  "defaultTools": [
+    "+grep",
+    "+find",
+    "+ls"
+  ],
+  "autocompleteMaxVisible": 3,
+  "collapseChangelog": true,
+  "editorPaddingX": 3,
+  "outputPad": 1,
+  "hideThinkingBlock": true,
+  "showHardwareCursor": true,
+  "images": {
+    "blockImages": false
+  },
+  "terminal": {
+    "showTerminalProgress": true,
+    "imageWidthCells": 60
+  },
+  "notices": {
+    "compactionCosts": true,
+    "reasoningDrops": true,
+    "cacheMisses": true,
+    "cacheWarming": true
+  },
+  "doubleEscapeAction": "none"
+}

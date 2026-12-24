@@ -1,0 +1,77 @@
+--- a/proxy.ts
++++ b/proxy.ts
+@@ -10,6 +10,7 @@
+   isHtmlPreviewRequest,
+ } from "@/lib/request-security";
+ import { pageFramingHeaders } from "@/lib/frame-ancestors";
++import { ownerFor } from "@/lib/rex-native-owner.mjs";
+ import {
+   isValidWebSessionToken,
+   isValidBasicAuthorization,
+@@ -33,6 +34,20 @@
+ 
+ export function proxy(request: NextRequest) {
+   const response = routeRequest(request);
++  if (response.headers.get("x-middleware-next") === "1" && process.env.REX_NATIVE_MIRROR_DIST) {
++    // The browser's event GET is a runtime-start operation, not a read-only
++    // transcript fetch. Guard it even for an already-open/older picker page.
++    const match = /^\/api\/(agent|sessions)\/([a-z0-9_-]{8,100})(?:\/|$)/i.exec(request.nextUrl.pathname);
++    if (match && (match[1] === "agent" || !["GET", "HEAD"].includes(request.method))) {
++      try {
++        if (ownerFor(match[2])) {
++          return NextResponse.json({ code: "rex_native_owner", error: "This chat is running in Rex. Reopen it from the session picker.", accepted: false }, { status: 409 });
++        }
++      } catch {
++        return NextResponse.json({ error: "Could not verify which Pi owns this chat" }, { status: 503 });
++      }
++    }
++  }
+   // Every page answer, the redirects and refusals included, says who may
+   // frame it; see lib/frame-ancestors.ts. API answers are not pages.
+   if (!isApiPath(request.nextUrl.pathname)) {
+--- a/lib/rpc-manager.ts
++++ b/lib/rpc-manager.ts
+@@ -82,6 +82,7 @@
+ } from "./agent-session-wrapper";
+ import { readSessionLifecycles, recordSessionStart } from "./rpc-session-lifecycle";
+ import { refusal } from "./errors";
++import { ownerFor } from "./rex-native-owner.mjs";
+ 
+ // The wrapper is in lib/agent-session-wrapper.ts; its public names stay importable from here.
+ export { AgentSessionWrapper, MCP_WAIT_STOPPED_MESSAGE, SESSION_IDLE_TIMEOUT_MS, resolveActiveToolNames, resolveSessionIdleTimeoutMs, resolveSessionShutdownDeadlineMs } from "./agent-session-wrapper";
+@@ -714,6 +715,9 @@
+   cwd: string | undefined,
+   options: RpcSessionStartOptions = {},
+ ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
++  if (process.env.REX_NATIVE_MIRROR_DIST && ownerFor(sessionId)) {
++    throw refusal("This chat is running in Rex. Reopen it from the session picker.", 409);
++  }
+   const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
+   const requestedToolNames = options.toolNames === undefined
+     ? undefined
+--- a/components/AppShell.tsx
++++ b/components/AppShell.tsx
+@@ -9,6 +9,7 @@
+ import { SessionSidebar, type SelectSessionOptions, type SessionSidebarControl } from "./SessionSidebar";
+ import { sessionRowTitle } from "./SessionTree";
+ import { ChatWindow } from "./ChatWindow";
++import { RexNativeGate } from "./RexNativeGate";
+ import { EMPTY_CHAT_TOOLBAR_STATE, type ChatToolbarFeed } from "@/lib/chat-toolbar-feed";
+ import { NewSessionContextBar, type NewSessionContextControl } from "./NewSessionContextBar";
+ import { GetStarted } from "./GetStarted";
+@@ -3158,6 +3159,7 @@
+         {/* Chat content */}
+         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
+           {showChat ? (
++            <RexNativeGate id={selectedSession?.id}>
+             <ChatWindow
+               key={sessionKey}
+               session={selectedSession}
+@@ -3197,6 +3199,7 @@
+               unlockAudio={unlockAudio}
+               holdAudio={holdAudio}
+             />
++            </RexNativeGate>
+           ) : initialCwdStatus === "validating" ? (
+             <div
+               role="status"

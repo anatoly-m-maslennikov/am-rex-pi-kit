@@ -1,0 +1,37 @@
+--- a/app/api/agent/new/route.ts
++++ b/app/api/agent/new/route.ts
+@@ -2,6 +2,8 @@
+ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+ import { existsSync } from "fs";
+ import { randomUUID } from "crypto";
++import { spawn } from "node:child_process";
++import { resolveProject } from "@/lib/worktree";
+ import { allowFileRoot } from "@/lib/file-access";
+ import { invalidateSessionListCache } from "@/lib/session-reader";
+ import { startRpcSession } from "@/lib/rpc-manager";
+@@ -62,6 +64,25 @@
+       ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
+     });
+ 
++    // The optional local Rex integration sees only new browser chats, after
++    // their first real user message. An empty composer must not open a tab.
++    const rexRouter = process.env.REX_PI_WEB_ON_NEW_CHAT;
++    if (rexRouter) {
++      let routed = false;
++      const unsubscribe = session.inner.subscribe((event) => {
++        if (routed || event.type !== "message_end" || event.message.role !== "user") return;
++        routed = true;
++        queueMicrotask(unsubscribe);
++        void resolveProject(session.cwd).then(({ projectRoot }) => {
++          const child = spawn(process.execPath, [rexRouter, realSessionId, session.cwd, projectRoot], {
++            stdio: ["ignore", "inherit", "inherit"],
++          });
++          child.on("error", (error) => console.error("[pi-web] Rex routing failed:", error.message));
++          child.unref();
++        }).catch((error) => console.error("[pi-web] Rex routing failed:", error));
++      });
++    }
++
+     // Keep the files-route allowed-roots cache (see app/api/files/[...path]/route.ts)
+     // in sync so the new cwd is immediately readable via /api/files. Without this,
+     // a file request under a brand-new cwd would 403 for up to the cache TTL.

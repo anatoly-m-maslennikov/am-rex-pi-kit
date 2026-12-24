@@ -1,0 +1,54 @@
+case"code":{
+    const indent=this.theme.codeBlockIndent??"  ";
+    let codeLines;
+    if(this.theme.highlightCode){
+      const key=`${token.lang??""}\0${token.text}`;
+      codeLines=this.blockHighlightedCode?.get(key);
+      if(!codeLines){
+        if(/^lean4?(?:\s|$)/i.test(token.lang??"")){
+          const keywords=new Set("abbrev axiom by calc class def deriving do else end example export import in inductive instance let macro match mutual namespace notation opaque open partial private protected public return section set_option structure syntax theorem then universe variable where with fun forall if termination_by decreasing_by".split(" "));
+          const tactics=new Set("apply assumption cases constructor decide exact first have induction intro intros left next omega rcases repeat rewrite rfl right ring rw show simp simpa skip sorry split subst trivial unfold use".split(" "));
+          const atoms=/#(?:check|eval|print|reduce|guard|synth|exit)\b|"(?:[^"\\]|\\.)*"?|\b\d[\d_]*(?:\.\d+)?\b|[\p{L}_][\p{L}\p{N}_'!?₀-₉]*|:=|=>|->|[+*/=<>:→←↦∀∃λ∧∨¬≤≥≠⊢⟨⟩]|./uy;
+          let depth=0;
+          codeLines=token.text.split("\n").map(line=>{
+            let i=0,out="";
+            while(i<line.length){
+              const rest=line.slice(i);
+              if(rest.startsWith("/-")){depth++;out+=theme.fg("syntaxComment","/-");i+=2;continue;}
+              if(depth>0){
+                if(rest.startsWith("-/")){depth--;out+=theme.fg("syntaxComment","-/");i+=2;continue;}
+                const end=/\/-|-\//.exec(rest)?.index??rest.length;
+                out+=theme.fg("syntaxComment",rest.slice(0,end));i+=end;continue;
+              }
+              if(rest.startsWith("--")){out+=theme.fg("syntaxComment",rest);break;}
+              atoms.lastIndex=i;
+              const part=atoms.exec(line)?.[0]??line[i];
+              const kind=keywords.has(part)||part.startsWith("#")?"syntaxKeyword":tactics.has(part)?"syntaxFunction":part.startsWith('"')?"syntaxString":/^\d/.test(part)?"syntaxNumber":/^\p{Lu}/u.test(part)?"syntaxType":/^(?::=|=>|->|[+*/=<>:→←↦∀∃λ∧∨¬≤≥≠⊢⟨⟩])$/.test(part)?"syntaxOperator":"mdCodeBlock";
+              out+=/^[ \t]+$/.test(part)?part:theme.fg(kind,part);
+              i+=part.length;
+            }
+            return out;
+          });
+        }else{codeLines=this.theme.highlightCode(token.text,token.lang);}
+        this.blockHighlightedCode?.set(key,codeLines);
+      }
+    }else{codeLines=token.text.split("\n").map(line=>this.theme.codeBlock(line));}
+    if(width<8){for(const line of codeLines)lines.push(line);}
+    else{
+      const border=text=>this.theme.codeBlockBorder(text);
+      const lang=String(token.lang??"").match(/^[A-Za-z0-9_+.#-]+/)?.[0]??"";
+      const prefix=visibleWidth(indent)<width-4?indent:"";
+      const preferred=codeLines.reduce((max,line)=>Math.max(max,visibleWidth(prefix+line)),Math.max(14,lang.length+2));
+      const inner=Math.min(width-4,preferred);
+      const label=lang?` ${lang.slice(0,inner)} `:"";
+      lines.push(border(`┌${label}${"─".repeat(inner+2-label.length)}┐`));
+      for(const line of codeLines){
+        for(const row of wrapTextWithAnsi(prefix+line,inner)){
+          lines.push(border("│")+" "+row+" ".repeat(Math.max(0,inner-visibleWidth(row))+1)+border("│"));
+        }
+      }
+      lines.push(border(`└${"─".repeat(inner+2)}┘`));
+    }
+    if(nextTokenType&&nextTokenType!=="space")lines.push("");
+    break;
+}

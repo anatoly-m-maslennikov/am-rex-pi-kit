@@ -1,0 +1,166 @@
+import { readFile, realpath } from "node:fs/promises";
+import { extname, join, resolve, sep } from "node:path";
+import { isApiRequestAllowed } from "@/lib/request-security";
+import { ownerFor } from "@/lib/rex-native-owner.mjs";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const uuid = /^[a-f0-9-]{36}$/i;
+const mounts = "/api/rex-native";
+const maxChannels = 32;
+const maxMessageBytes = 16 * 1024 * 1024;
+const encoder = new TextEncoder();
+const noStore = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
+const mime: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf" };
+type Channel = { socket: WebSocket; close(): void };
+const globals = globalThis as typeof globalThis & { rexNativeChannels?: Map<string, Channel> };
+const channels = globals.rexNativeChannels ??= new Map();
+type Context = { params: Promise<{ parts: string[] }> };
+
+function text(message: string, status: number) {
+  return new Response(message, { status, headers: { ...noStore, "Content-Type": "text/plain; charset=utf-8" } });
+}
+
+async function target(req: Request, ctx: Context) {
+  if (!isApiRequestAllowed(req)) return { error: text("Untrusted request", 403) };
+  const [id, generation, ...parts] = (await ctx.params).parts;
+  if (!id || !/^[a-z0-9_-]{8,100}$/i.test(id)) return { error: text("Unknown session", 404) };
+  const root = process.env.REX_NATIVE_MIRROR_DIST;
+  try {
+    const owner = root ? ownerFor(id) : null;
+    return { owner, root, id, generation, parts };
+  } catch { return { error: text("Rex ownership unavailable", 503) }; }
+}
+
+function connect(req: Request, key: string, port: number) {
+  if (req.signal.aborted) return text("Request cancelled", 400);
+  if (channels.size >= maxChannels && !channels.has(key)) return text("Too many mirror connections", 429);
+  channels.get(key)?.close();
+  let closeStream: (() => void) | undefined;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+      let closed = false;
+      const timer = setInterval(() => send(": keepalive\n\n"), 15_000);
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(timer);
+        if (channels.get(key)?.socket === socket) channels.delete(key);
+        req.signal.removeEventListener("abort", close);
+        try { socket.close(); } catch { /* already closed */ }
+        try { controller.close(); } catch { /* stream cancelled */ }
+      };
+      function send(data: string) {
+        if (closed) return;
+        try { controller.enqueue(encoder.encode(data)); } catch { close(); }
+      }
+      closeStream = close;
+      channels.set(key, { socket, close });
+      req.signal.addEventListener("abort", close, { once: true });
+      if (req.signal.aborted) return close();
+      socket.onopen = () => send("event: ready\ndata: {}\n\n");
+      socket.onmessage = ({ data }) => {
+        if (typeof data === "string") send(`data: ${data.replace(/\r?\n/g, "\ndata: ")}\n\n`);
+      };
+      socket.onerror = close;
+      socket.onclose = close;
+    },
+    cancel() { closeStream?.(); },
+  });
+  return new Response(stream, { headers: { ...noStore, "Content-Type": "text/event-stream", "X-Accel-Buffering": "no" } });
+}
+
+export async function GET(req: Request, ctx: Context) {
+  const t = await target(req, ctx);
+  if (t.error) return t.error;
+  const { owner, root, id, generation, parts } = t;
+  if (generation === undefined) {
+    return Response.json({
+      owned: Boolean(owner),
+      path: owner?.port ? `${mounts}/${id}/${owner.generation}` : null,
+      conflict: Boolean(owner && "conflict" in owner),
+    }, { headers: noStore });
+  }
+  if (!root || !owner?.port || owner.generation !== generation) return text("Native Pi mirror unavailable. Return to the picker to reconnect.", 409);
+  const prefix = `${mounts}/${id}/${generation}/`;
+  if (parts.length === 1 && parts[0] === "stream") {
+    const client = new URL(req.url).searchParams.get("client");
+    return client && uuid.test(client) ? connect(req, `${prefix}${client}`, owner.port) : text("Invalid mirror channel", 400);
+  }
+  try {
+    if (parts.length === 1 && parts[0] === "relay.js") {
+      return new Response(await readFile(join(root, "rex-native-relay.js"), "utf8"), { headers: { ...noStore, "Content-Type": mime[".js"] } });
+    }
+    const relative = parts.length ? parts.join("/") : "index.html";
+    if (parts.some((part) => !/^[a-z0-9_.-]+$/i.test(part) || part.startsWith("."))) return text("Unknown asset", 404);
+    if (relative !== "index.html" && relative !== "favicon.svg" && relative !== "logo.svg" && !relative.startsWith("assets/")) return text("Unknown asset", 404);
+    const staticRoot = await realpath(root);
+    const asset = await realpath(resolve(staticRoot, relative));
+    if (!asset.startsWith(`${staticRoot}${sep}`)) return text("Unknown asset", 404);
+    if (relative === "index.html") {
+      const html = (await readFile(asset, "utf8"))
+        .replace(/<link rel="manifest"[^>]*>/, "")
+        .replace(/(src|href)="\/(assets\/|favicon\.svg)/g, `$1="${prefix}$2`);
+      return new Response(html, { headers: { ...noStore, "Content-Type": "text/html; charset=utf-8" } });
+    }
+    const ext = extname(relative);
+    if (!mime[ext]) return text("Unknown asset", 404);
+    let body: BodyInit = new Uint8Array(await readFile(asset));
+    if (ext === ".css") body = (await readFile(asset, "utf8")).replace(/url\(\/?\/assets\//g, `url(${prefix}assets/`);
+    if (/^assets\/index-[\w-]+\.js$/.test(relative)) {
+      const js = await readFile(asset, "utf8");
+      if (!js.includes("new WebSocket(Cht())") || !js.includes("navigator.serviceWorker.register(`/sw.js`).catch(()=>{})") || !js.includes("Aje=function(e){return`/`+e}")) return text("Incompatible native mirror bundle", 503);
+      body = `import RexRelaySocket from ${JSON.stringify(`${prefix}relay.js`)};\n` + js
+        .replace("new WebSocket(Cht())", "new RexRelaySocket()")
+        .replace("navigator.serviceWorker.register(`/sw.js`).catch(()=>{})", "Promise.resolve()")
+        .replaceAll("`/logo.svg`", JSON.stringify(`${prefix}logo.svg`))
+        .replaceAll("`/assets/", `\`${prefix}assets/`)
+        .replace("Aje=function(e){return`/`+e}", `Aje=function(e){return${JSON.stringify(prefix)}+e}`);
+    }
+    return new Response(body, { headers: { ...noStore, "Content-Type": mime[ext] } });
+  } catch { return text("Mirror asset unavailable", 404); }
+}
+
+async function readMirrorMessage(req: Request): Promise<string | null> {
+  const header = req.headers.get("content-length");
+  if (header !== null && (!/^\d+$/.test(header) || Number(header) > maxMessageBytes)) return null;
+  const reader = req.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let message = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return bytes === 0 ? null : message + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > maxMessageBytes) {
+        await reader.cancel();
+        return null;
+      }
+      message += decoder.decode(value, { stream: true });
+    }
+  } finally { reader.releaseLock(); }
+}
+
+export async function POST(req: Request, ctx: Context) {
+  const t = await target(req, ctx);
+  if (t.error) return t.error;
+  const { owner, id, generation, parts } = t;
+  const client = new URL(req.url).searchParams.get("client");
+  if (!owner?.port || owner.generation !== generation || parts.join("/") !== "stream" || !client || !uuid.test(client)) {
+    return text("Native mirror unavailable", 409);
+  }
+  if (!req.headers.get("content-type")?.startsWith("application/json")) return text("Expected JSON", 415);
+  const channel = channels.get(`${mounts}/${id}/${generation}/${client}`);
+  if (channel?.socket.readyState !== WebSocket.OPEN) return text("Native mirror disconnected", 409);
+  try {
+    const body = await readMirrorMessage(req);
+    if (body === null) return text("Invalid mirror message size", 413);
+    if (channel.socket.readyState !== WebSocket.OPEN) return text("Native mirror disconnected", 409);
+    channel.socket.send(body);
+    return new Response(null, { status: 204, headers: noStore });
+  } catch { return text("Native mirror disconnected", 409); }
+}

@@ -1,0 +1,27 @@
+{
+  "title": "Paste clipboard as a quote (Shift-Command-V)",
+  "rules": [
+    {
+      "description": "Paste clipboard as a quote (Shift-Command-V)",
+      "manipulators": [
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "v",
+            "modifiers": {
+              "mandatory": [
+                "command",
+                "shift"
+              ]
+            }
+          },
+          "to_after_key_up": [
+            {
+              "shell_command": "helper=\"$HOME/.config/karabiner/paste-quote-native\"; status=77; if [ -x \"$helper\" ]; then \"$helper\"; status=$?; fi; if [ \"$status\" -eq 77 ]; then exec /usr/bin/osascript -l JavaScript \"$HOME/.config/karabiner/paste-quote.js\"; fi; exit \"$status\""
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+--- a/.pi/extensions/pi-goal/index.ts
++++ b/.pi/extensions/pi-goal/index.ts
+@@ -404,6 +404,18 @@
+ 				"info",
+ 			);
+ 		}
++	});
++
++	pi.on("session_tree", (_event, ctx) => {
++		// The goal belongs to the selected branch, not the old in-memory leaf.
++		const restored = latestStateFromSession(ctx);
++		goal = restored.goal;
++		statusBarEnabled = restored.statusBarEnabled;
++		continuationQueued = false;
++		activeTurnStartedAt = null;
++		activeGoalThisTurnId = null;
++		updateStatusBar(ctx);
++		syncGoalTools(pi);
+ 	});
+ 
+ 	pi.on("turn_start", (_event, _ctx) => {

@@ -1,0 +1,196 @@
+--- a/extensions/mirror-server.ts
++++ b/extensions/mirror-server.ts
+@@ -84,6 +84,17 @@
+   labelTimestamp?: string;
+ };
+ 
++// The wire format nests each level twice (node and children array).
++// Keep the active transcript available even if the optional tree is too deep.
++export function snapshotTree(roots: SessionTreeNode[]): SessionTreeNode[] {
++  let level = roots;
++  for (let depth = 0; level.length; depth++) {
++    if (depth === 512) return [];
++    level = level.flatMap((node) => node.children);
++  }
++  return roots;
++}
++
+ type FileListItem = {
+   name: string;
+   path: string;
+@@ -158,7 +169,7 @@
+     const pkgDir = path.dirname(pkgPath);
+     addCandidate(path.join(pkgDir, "dist"));
+     addCandidate(path.join(pkgDir, "public"));
+-  } catch {}
++  } catch { /* This package path is optional; try the remaining candidates. */ }
+ 
+   // 3) Development fallback from current working directory
+   addCandidate(path.resolve(process.cwd(), "dist"));
+@@ -192,7 +203,10 @@
+   ".woff2": "font/woff2",
+ };
+ 
++import { claimNative } from "./rex-native-owner.mjs";
++
+ export default function (pi: ExtensionAPI) {
++  let rexOwner: ReturnType<typeof claimNative> | undefined;
+   let server: http.Server | null = null;
+   let wss: WebSocketServer | null = null;
+   let heartbeatTimer: NodeJS.Timeout | null = null;
+@@ -237,7 +251,8 @@
+   let mirrorStatusBase = "";
+ 
+   function updateMirrorStatus() {
+-    if (!mirrorStatusBase) {
++    // Rex-owned mirrors are managed through the picker; don't take up a footer slot.
++    if (rexOwner || !mirrorStatusBase) {
+       latestCtx?.ui.setStatus("webui", "");
+       return;
+     }
+@@ -278,6 +293,7 @@
+   // Helper: stop the server
+   // ═══════════════════════════════════════
+   function stopServer() {
++    try { rexOwner?.setPort(null); } catch { /* leave the owner to expire */ }
+     viewStateScope = randomUUID();
+     clearTimeout(viewStateTimer);
+     viewStateTimer = undefined;
+@@ -298,14 +314,14 @@
+       clients.clear();
+       try {
+         wss.close();
+-      } catch {}
++      } catch { /* The WebSocket server may already be closed. */ }
+       wss = null;
+     }
+     if (server) {
+       try {
+         server.close();
+         server.closeAllConnections();
+-      } catch {}
++      } catch { /* The HTTP server may already be closed. */ }
+       server = null;
+     }
+     mirrorUrl = "";
+@@ -437,6 +453,20 @@
+     advancedFeaturesEnabled = false;
+     latestExecuteCtx = null;
+     stopServer();
++    rexOwner?.close();
++    rexOwner = undefined;
++    if (ctx.mode === "tui" && process.env.REX_BLOCK && process.stdin.isTTY && process.stdout.isTTY) {
++      try {
++        rexOwner = claimNative(ctx.sessionManager.getSessionId());
++        // The basic mirror already accepts prompts in this native session.
++        // Keep branch editing/DIL behind explicit /webui as before.
++        void startServer().catch(() => {
++          if (latestCtx === ctx) ctx.ui.notify("Rex browser mirror unavailable; try /webui while idle.", "warning");
++        });
++      } catch {
++        ctx.ui.notify("Could not register this Pi session with the Rex browser picker.", "warning");
++      }
++    }
+     liveToolEvents.clear();
+     broadcast({ type: "event", event: "webui_state", payload: { advancedFeatures: false } });
+     turnCount = 0;
+@@ -550,7 +580,7 @@
+     if (!navigatingTree) flushViewStates();
+     // Get session entries for message history
+     const entries = ctx.sessionManager.getBranch();
+-    const tree = ctx.sessionManager.getTree() as SessionTreeNode[];
++    const tree = snapshotTree(ctx.sessionManager.getTree() as SessionTreeNode[]);
+     const leafId = ctx.sessionManager.getLeafId();
+ 
+     // Get model info
+@@ -879,7 +909,7 @@
+               const entries = latestCtx.sessionManager.getEntries() as SessionEntry[];
+               const sessionEntry = entries.find((entry) => entry.type === "session");
+               if (typeof sessionEntry?.cwd === "string") dirPath = sessionEntry.cwd;
+-            } catch {}
++            } catch { /* Keep the default directory if session metadata is unreadable. */ }
+           }
+           sendTo(ws, success(getFileList(dirPath)));
+           break;
+@@ -1147,9 +1177,12 @@
+ 
+       // Immediately send state snapshot
+       if (latestCtx) {
+-        buildStateSnapshot(latestCtx).then((snapshot) => {
+-          sendTo(ws, snapshot);
+-        });
++        void buildStateSnapshot(latestCtx)
++          .then((snapshot) => sendTo(ws, snapshot))
++          .catch(() => {
++            // A browser sync failure must not terminate the native Pi session.
++            ws.close(1011, "Could not sync session snapshot");
++          });
+       }
+ 
+       ws.on("message", (data) => {
+@@ -1190,7 +1223,7 @@
+         if (!aliveClient.isAlive) {
+           try {
+             client.terminate();
+-          } catch {}
++          } catch { /* Discard the disconnected client below either way. */ }
+           clients.delete(client);
+           changed = true;
+           continue;
+@@ -1199,7 +1232,7 @@
+         aliveClient.isAlive = false;
+         try {
+           client.ping();
+-        } catch {}
++        } catch { /* The next heartbeat removes unresponsive clients. */ }
+       }
+       if (changed) updateMirrorStatus();
+     }, 20000);
+@@ -1208,9 +1241,10 @@
+       const activeServer = server;
+       if (!activeServer) return;
+       try {
+-        activeServer.listen(port, HOST, () => {
++        activeServer.listen(port, rexOwner ? "127.0.0.1" : HOST, () => {
+           if (server !== activeServer) return;
+-          onListening(port);
++          const address = activeServer.address();
++          onListening(typeof address === "object" && address ? address.port : port);
+         });
+       } catch (error) {
+         cancelServerStart?.(error instanceof Error ? error : new Error(String(error)));
+@@ -1230,8 +1264,10 @@
+     };
+ 
+     const onListening = (port: number) => {
+-      mirrorUrl = `http://${HOST}:${port}`;
+-      mirrorStatusBase = `pi-web-ui: ${HOST}:${port}`;
++      const host = rexOwner ? "127.0.0.1" : HOST;
++      mirrorUrl = `http://${host}:${port}`;
++      mirrorStatusBase = `pi-web-ui: ${host}:${port}`;
++      try { rexOwner?.setPort(port); } catch { /* no browser route without a published claim */ }
+       updateMirrorStatus();
+ 
+       latestCtx?.ui.notify(`pi-web-ui: ${mirrorUrl}`, "info");
+@@ -1240,17 +1276,19 @@
+       resolveStart();
+     };
+ 
+-    tryListen(PORT);
++    tryListen(rexOwner ? 0 : PORT);
+     return started;
+   }
+ 
+   // ═══════════════════════════════════════
+   // Cleanup on shutdown
+   // ═══════════════════════════════════════
+-  pi.on("session_shutdown", async (_event, ctx) => {
++  pi.on("session_shutdown", async (event, ctx) => {
+     latestCtx = ctx;
+     flushViewStates();
+     stopServer();
++    rexOwner?.close({ keepDuringReload: event.reason === "reload" });
++    rexOwner = undefined;
+     advancedFeaturesEnabled = false;
+     latestExecuteCtx = null;
+     latestCtx = null;
