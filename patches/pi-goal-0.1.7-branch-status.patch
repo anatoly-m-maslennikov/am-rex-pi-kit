@@ -19,7 +19,18 @@
  // The `content` field is what the LLM sees in the conversation history.
  // Every goal event MUST carry actionable text — never a cryptic marker.
  // The TUI renderer collapses long bodies down to a compact badge for humans.
-@@ -83,37 +79,8 @@
+@@ -31,8 +27,9 @@
+ 	switch (kind) {
+ 		case "active":
+ 		case "continuation":
+-		case "resumed":
+ 			return continuationPrompt(state);
++		case "resumed":
++			return continuationPrompt(state) + (state.operatorAnswer ? `\n\nOperator answer: ${state.operatorAnswer}` : "");
+ 		case "budget_limited":
+ 			return budgetLimitPrompt(state);
+ 		case "paused":
+@@ -83,37 +80,8 @@
  	return { goal: null, statusBarEnabled: true };
  }
  
@@ -57,18 +68,18 @@
  function continuationPrompt(state: GoalState): string {
  	const tokenBudget = state.tokenBudget == null ? "none" : String(state.tokenBudget);
  	const remainingTokens = state.tokenBudget == null ? "n/a" : String(Math.max(0, state.tokenBudget - state.tokensUsed));
-@@ -142,9 +109,7 @@
+@@ -142,9 +110,7 @@
  - Identify any missing, incomplete, weakly verified, or uncovered requirement.
  - Treat uncertainty as not achieved; do more verification or continue the work.
  
 -Do not rely on intent, partial progress, elapsed effort, memory of earlier work, or a plausible final answer as proof of completion. Only mark the goal achieved when the audit shows that the objective has actually been achieved and no required work remains. If any requirement is missing, incomplete, or unverified, keep working instead of marking the goal complete. If the objective is achieved, call update_goal with status \"complete\" so usage accounting is preserved.
 -
 -Do not call update_goal unless the goal is complete. Do not mark a goal complete merely because the budget is nearly exhausted or because you are stopping work.`;
-+Do not rely on intent, partial progress, elapsed effort, memory of earlier work, or a plausible final answer as proof of completion. Only mark the goal achieved when the audit shows that the objective has actually been achieved and no required work remains. If the objective is achieved, call update_goal with status \"complete\". Otherwise, distinguish a blocked milestone from a blocked goal. A failed gate, unfinished checklist item, or open policy question does not block the goal if you can still reduce uncertainty or fix an in-scope defect without that answer. Before declaring blocked, identify which remaining steps depend on the decision and look for independent work within existing permissions: inspect current evidence, classify failures, fix clearly authorized defects, or prepare a reviewable proposal without adopting it. Continue with the best concrete step; do not repeat unchanged checks or invent busywork. Only when no useful authorized step remains, call update_goal with status \"blocked\". In reason, say what you checked or finished and why remaining work depends on the blocker. In resumeWhen, ask exactly one answerable question: the first operator decision, missing input, or evidence needed to unlock useful work. If there are real alternatives for that decision, name them and recommend one. Do not bundle independent questions or just list issues. Wait for the answer; when the operator resumes the goal, reassess and ask the next question only if it is still needed. If nobody can act yet, name the external event you are waiting for instead. Never change gate scope or policy without authorization. Do not mark the goal blocked just because current subagents are still working, and do not mark the goal complete merely because you are stopping work.`;
++Do not rely on intent, partial progress, elapsed effort, memory of earlier work, or a plausible final answer as proof of completion. Only mark the goal achieved when the audit shows that the objective has actually been achieved and no required work remains. If the objective is achieved, call update_goal with status \"complete\". Otherwise, distinguish a blocked milestone from a blocked goal. A failed gate, unfinished checklist item, or open policy question does not block the goal if you can still reduce uncertainty or fix an in-scope defect without that answer. Before declaring blocked, identify which remaining steps depend on the decision and look for independent work within existing permissions: inspect current evidence, classify failures, fix clearly authorized defects, or prepare a reviewable proposal without adopting it. Continue with the best concrete step; do not repeat unchanged checks or invent busywork. Only when no useful authorized step remains, call update_goal with status \"blocked\". In reason, say what you checked or finished and why remaining work depends on the blocker. In resumeWhen, ask exactly one answerable question: the first operator decision, missing input, or evidence needed to unlock useful work. If there are real alternatives for that decision, name them and recommend one. Do not bundle independent questions or just list issues. Wait for the answer; when the operator resumes the goal, reassess and ask the next question only if it is still needed. If nobody can act yet, name the external event you are waiting for instead. Before ending an automatic run that made progress, call update_goal with status \"progress\" and concise evidence of what changed or became known. Never rephrase old evidence to reset the guard. Two consecutive automatic runs without new recorded evidence stop in Blocked. Never change gate scope or policy without authorization. Do not mark the goal blocked just because current subagents are still working, and do not mark the goal complete merely because you are stopping work.`;
  }
  
  function budgetLimitPrompt(state: GoalState): string {
-@@ -166,17 +131,114 @@
+@@ -166,17 +132,142 @@
  Do not call update_goal unless the goal is actually complete.`;
  }
  
@@ -91,6 +102,8 @@
 +	let continuation: { ctx: ExtensionContext; goalId: string } | undefined;
 +	let retry: ReturnType<typeof setTimeout> | undefined;
 +	let checking = false;
++	let automaticRun: { goalId: string; progressed: boolean } | undefined;
++	let subagentWait = false;
 +	const cooldown = idleCooldownMs();
 +	let idleSince: number | undefined;
 +	let activity = 0;
@@ -119,6 +132,7 @@
 +
 +	function persist(pi: ExtensionAPI, ctx: ExtensionContext, next: GoalState | null) {
 +		goal = next;
++		if (next?.status !== "active" || automaticRun?.goalId !== next?.id) automaticRun = undefined;
 +		if (next?.status !== "active") cancelContinuation();
 +		pi.appendEntry(CUSTOM_TYPE, { goal: next, statusBarEnabled });
 +		updateStatusBar(ctx);
@@ -132,6 +146,7 @@
 +
 +	function cancelContinuation() {
 +		continuation = undefined;
++		subagentWait = false;
 +		resetIdleWindow();
 +		clearTimeout(retry);
 +		retry = undefined;
@@ -139,6 +154,22 @@
 +
 +	function mainIsIdle(ctx: ExtensionContext) {
 +		return ctx.isIdle() && !ctx.hasPendingMessages();
++	}
++
++	function waitStatus(ctx: ExtensionContext) {
++		if (ctx.hasPendingMessages()) return "waiting for queued messages";
++		if (!ctx.isIdle()) return "waiting for the main session";
++		if (!continuation) return "no automatic continuation scheduled";
++		if (subagentWait) return "waiting for subagents to report idle";
++		if (idleSince === undefined) return "checking whether the session is idle";
++		return `idle cooldown: ${Math.max(0, Math.ceil((cooldown - (performance.now() - idleSince)) / 1_000))}s left`;
++	}
++
++	function blockGoal(ctx: ExtensionContext, state: GoalState, reason: string, resumeWhen: string) {
++		const next: GoalState = { ...state, status: "blocked", blocker: { reason, resumeWhen }, updatedAt: Date.now() };
++		persist(pi, ctx, next);
++		ctx.ui.notify(`Goal blocked\n${reason}\n${resumeWhen}`, "warning");
++		return next;
 +	}
 +
 +	function recheckIn(ms = 2_000) {
@@ -161,9 +192,16 @@
 +		try {
 +			const idle = await subagentsAreIdle(pi).catch(() => false);
 +			if (continuation !== request || goal?.id !== request.goalId || goal.status !== "active") return;
++			subagentWait = !idle;
 +			if (!idle || !mainIsIdle(request.ctx) || observedActivity !== activity) {
 +				resetIdleWindow();
 +				recheckIn();
++				return;
++			}
++			if ((goal.noProgressRuns ?? 0) >= 2) {
++				const last = goal.lastProgress ? ` Last recorded progress: ${goal.lastProgress}` : "";
++				blockGoal(request.ctx, goal, `No new progress evidence was recorded in two automatic continuations.${last}`,
++					"What new evidence or specific next step should I use before continuing?");
 +				return;
 +			}
 +			idleSince ??= performance.now();
@@ -174,6 +212,7 @@
 +				return;
 +			}
 +			cancelContinuation();
++			automaticRun = { goalId: goal.id, progressed: false };
 +			emitGoalEvent(pi, "continuation", goal, { triggerTurn: true, deliverAs: "followUp" });
 +		} finally {
 +			checking = false;
@@ -193,13 +232,13 @@
  	pi.registerMessageRenderer(EVENT_TYPE, (message, { expanded }, theme) => {
  		const details = message.details as { kind?: GoalEventKind; goal?: GoalState | null; timestamp?: number } | undefined;
  		const kind = details?.kind ?? "continuation";
-@@ -269,10 +331,11 @@
+@@ -269,10 +360,11 @@
  	pi.registerTool({
  		name: "update_goal",
  		label: "Update Goal",
 -		description: "Mark the current thread goal complete. This tool only accepts status=complete and final turn usage is accounted by the runtime.",
 -		promptSnippet: "Mark the current goal complete after a strict completion audit",
-+		description: "Mark the active goal complete after verification, or blocked when no useful work remains until a prerequisite changes.",
++		description: "Record new goal progress, mark verified completion, or mark the goal blocked.",
 +		promptSnippet: "Record verified completion or a blocker that prevents further progress",
  		promptGuidelines: [
 -			"Use update_goal only when the current pi-goal objective is fully achieved and verified against concrete evidence.",
@@ -208,14 +247,15 @@
  			"Do not use update_goal to pause, resume, abandon, or budget-limit a goal.",
  		],
  		parameters: {
-@@ -280,21 +343,36 @@
+@@ -280,21 +372,44 @@
  			properties: {
  				status: {
  					type: "string",
 -					enum: ["complete"],
 -					description: "Only complete is accepted.",
-+					enum: ["complete", "blocked"],
++							enum: ["complete", "blocked", "progress"],
  				},
++				evidence: { type: "string", maxLength: 1000, description: "Required for progress: new evidence or a concrete change, not a plan." },
 +				reason: { type: "string", maxLength: 1000, description: "Required for blocked: what prevents further progress." },
 +				resumeWhen: { type: "string", maxLength: 1000, description: "Required for blocked: one direct question for the operator, or the external event needed to resume." },
  			},
@@ -225,8 +265,8 @@
  		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 -			if (params.status !== "complete") {
 -				return { content: [{ type: "text", text: "update_goal only accepts status=complete." }], isError: true };
-+			if (params.status !== "complete" && params.status !== "blocked") {
-+				return { content: [{ type: "text", text: "Expected complete or blocked." }], isError: true };
++			if (params.status !== "complete" && params.status !== "blocked" && params.status !== "progress") {
++				return { content: [{ type: "text", text: "Expected complete, blocked, or progress." }], isError: true };
  			}
 -			if (!goal) {
 -				return { content: [{ type: "text", text: "No goal is set." }], isError: true };
@@ -234,15 +274,22 @@
 +				return { content: [{ type: "text", text: "No active goal is set." }], isError: true };
  			}
  			const now = Date.now();
++			if (params.status === "progress") {
++				const evidence = typeof params.evidence === "string" ? params.evidence.replace(/\s+/g, " ").trim() : "";
++				if (!evidence || evidence.length > 1000 || evidence.toLowerCase() === goal.lastProgress?.toLowerCase()) {
++					return { content: [{ type: "text", text: "Provide new progress evidence (1–1000 characters); the last report does not count again." }], isError: true };
++				}
++				if (automaticRun?.goalId === goal.id) automaticRun.progressed = true;
++				persist(pi, ctx, { ...goal, lastProgress: evidence, noProgressRuns: 0, updatedAt: now });
++				return { content: [{ type: "text", text: "New goal progress recorded." }] };
++			}
 +			if (params.status === "blocked") {
 +				const reason = typeof params.reason === "string" ? params.reason.trim() : "";
 +				const resumeWhen = typeof params.resumeWhen === "string" ? params.resumeWhen.trim() : "";
 +				if (!reason || !resumeWhen || reason.length > 1000 || resumeWhen.length > 1000) {
 +					return { content: [{ type: "text", text: "Blocked requires reason and resumeWhen (1–1000 characters each)." }], isError: true };
 +				}
-+				const next: GoalState = { ...goal, status: "blocked", blocker: { reason, resumeWhen }, updatedAt: now };
-+				persist(pi, ctx, next);
-+				ctx.ui.notify(`Goal blocked\n${resumeWhen}`, "warning");
++				const next = blockGoal(ctx, goal, reason, resumeWhen);
 +				return {
 +					content: [{ type: "text", text: `Goal blocked: ${reason}\nQuestion or prerequisite: ${resumeWhen}\nThis was shown to the operator. If responding in chat, lead with that one question or request and wait for the answer. Do not add a list of other questions. Automatic continuation is off.` }],
 +					details: { goal: next },
@@ -251,7 +298,7 @@
  			const next: GoalState = { ...goal, status: "complete", updatedAt: now };
  			persist(pi, ctx, next);
  			emitGoalEvent(pi, "complete", next);
-@@ -318,7 +396,11 @@
+@@ -318,7 +433,13 @@
  
  			if (!trimmed || trimmed === "status") {
  				if (!goal) ctx.ui.notify("Usage: /goal [--tokens 50k] <objective>", "info");
@@ -259,12 +306,21 @@
 +				else {
 +					const blocker = goal.status === "blocked" && goal.blocker;
 +					const details = blocker ? `\nBlocker: ${blocker.reason}\nResume when: ${blocker.resumeWhen}` : "";
-+					ctx.ui.notify(`${statusLine(goal)}\nObjective: ${goal.objective}${details}\nStatus bar: ${statusBarEnabled ? "on" : "off"}`, "info");
++					const wait = goal.status === "active" ? `\nContinuation: ${waitStatus(ctx)}` : "";
++					const progress = goal.lastProgress ? `\nLast progress: ${goal.lastProgress}` : "";
++					ctx.ui.notify(`${statusLine(goal)}\nObjective: ${goal.objective}${details}${wait}${progress}\nStatus bar: ${statusBarEnabled ? "on" : "off"}`, "info");
 +				}
  				return;
  			}
  
-@@ -346,11 +428,16 @@
+@@ -341,16 +462,28 @@
+ 				return;
+ 			}
+ 
+-			if (trimmed === "pause" || trimmed === "resume") {
++			const resume = /^resume(?:\s+([\s\S]+))?$/.exec(trimmed);
++			if (trimmed === "pause" || resume) {
+ 				if (!goal) {
  					ctx.ui.notify("No goal is set.", "warning");
  					return;
  				}
@@ -274,7 +330,13 @@
 +				}
  				const status: GoalStatus = trimmed === "pause" ? "paused" : "active";
  				const next = { ...goal, status, updatedAt: now };
-+				if (status === "active") delete next.blocker;
++				if (status === "active") {
++					delete next.blocker;
++					delete next.operatorAnswer;
++					if (resume?.[1]) next.operatorAnswer = resume[1];
++					next.noProgressRuns = 0;
++					automaticRun = undefined;
++				}
  				persist(pi, ctx, next);
  				emitGoalEvent(pi, status === "active" ? "resumed" : "paused", next);
 -				if (status === "active" && ctx.isIdle()) queueContinuation(pi, next);
@@ -282,7 +344,11 @@
  				return;
  			}
  
-@@ -377,7 +464,7 @@
+@@ -374,10 +507,11 @@
+ 	});
+ 
+ 	pi.on("session_start", (event, ctx) => {
++		automaticRun = undefined;
  		const restored = latestStateFromSession(ctx);
  		goal = restored.goal;
  		statusBarEnabled = restored.statusBarEnabled;
@@ -291,7 +357,7 @@
  		activeTurnStartedAt = null;
  		activeGoalThisTurnId = null;
  		// Keep create_goal available, and hide read/update tools unless there is an active goal to pursue.
-@@ -397,7 +484,7 @@
+@@ -397,7 +531,7 @@
  		updateStatusBar(ctx);
  		if (goal?.status === "active") {
  			// Fresh session_start with an active goal restored from disk.
@@ -300,11 +366,12 @@
  			// continuation prompt to the LLM via queueContinuation.
  			ctx.ui.notify(
  				`⚑ Goal restored: ${truncateObjective(goal.objective)}\nUse /goal pause to stop continuation, or /goal clear to remove it.`,
-@@ -406,6 +493,18 @@
+@@ -406,6 +540,19 @@
  		}
  	});
  
 +	pi.on("session_tree", (_event, ctx) => {
++		automaticRun = undefined;
 +		// The goal belongs to the selected branch, not the old in-memory leaf.
 +		const restored = latestStateFromSession(ctx);
 +		goal = restored.goal;
@@ -319,7 +386,7 @@
  	pi.on("turn_start", (_event, _ctx) => {
  		activeTurnStartedAt = Date.now();
  		activeGoalThisTurnId = goal?.status === "active" ? goal.id : null;
-@@ -428,8 +527,15 @@
+@@ -428,8 +575,21 @@
  		}
  	});
  
@@ -327,9 +394,15 @@
 -		if (!goal || goal.status !== "active" || ctx.hasPendingMessages()) return;
 -		queueContinuation(pi, goal);
 +	pi.on("agent_settled", (event, ctx) => {
++		const run = automaticRun;
++		automaticRun = undefined;
 +		if (event.aborted) {
 +			cancelContinuation();
 +			return;
++		}
++		if (goal?.status !== "active") return;
++		if (run?.goalId === goal.id && !run.progressed) {
++			persist(pi, ctx, { ...goal, noProgressRuns: (goal.noProgressRuns ?? 0) + 1, updatedAt: Date.now() });
 +		}
 +		if (goal?.status === "active") queueContinuation(ctx, goal);
  	});
@@ -340,7 +413,7 @@
  }
 --- a/.pi/extensions/pi-goal/goal-state.ts
 +++ b/.pi/extensions/pi-goal/goal-state.ts
-@@ -1,10 +1,11 @@
+@@ -1,10 +1,14 @@
 -export type GoalStatus = "active" | "paused" | "budget_limited" | "complete";
 +export type GoalStatus = "active" | "paused" | "blocked" | "budget_limited" | "complete";
  
@@ -350,10 +423,13 @@
  	objective: string;
  	status: GoalStatus;
 +	blocker?: { reason: string; resumeWhen: string };
++	noProgressRuns?: number;
++	lastProgress?: string;
++	operatorAnswer?: string;
  	tokenBudget: number | null;
  	tokensUsed: number;
  	timeUsedSeconds: number;
-@@ -60,6 +61,7 @@
+@@ -60,6 +64,7 @@
  	const budget = state.tokenBudget ? ` (${formatTokens(state.tokensUsed)} / ${formatTokens(state.tokenBudget)})` : ` (${formatElapsed(state.timeUsedSeconds)})`;
  	if (state.status === "active") return `Pursuing goal${budget}`;
  	if (state.status === "paused") return "Goal paused (/goal resume)";
