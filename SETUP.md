@@ -31,12 +31,12 @@ The archived-session preview is available in the Rex command palette. To opt int
 The following are also preserved, but are not automatically applied:
 
 - `config/karabiner/`: the global **⌘⇧V** quote-paste rule and its Swift/JavaScript sources. Build the binary with `swiftc -O paste-quote.swift -o paste-quote-native`, then place the binary and scripts under `~/.config/karabiner/`. Import or merge the rule into the selected profile. The native helper needs Accessibility permission.
-- `patches/pi-goal-0.1.7-branch-status.patch`: apply to a clean `pi-goal` 0.1.7 package to clear stale status on branch changes.
+- `patches/pi-goal-0.1.7-branch-status.patch`: apply to a clean `pi-goal` 0.1.7 package for session-isolated goal state, idle-only automatic continuation, and a separate **Blocked** status. If no useful work can proceed without operator input or an external prerequisite, Pi records the exact question, decision, or evidence needed to resume and waits for `/goal resume`. Automatic continuation requires two minutes of idle time by default. To change it, set `{"idleCooldownSeconds": 120}` in `~/.pi/agent/pi-goal.json` (or under `$PI_CODING_AGENT_DIR`), then reload Pi. `0` disables the cooldown but keeps the idle gate.
 - `patches/pi-lens-local.patch`: snapshot of the local pi-lens source changes against `0ec707b2dae8d60e63064a3029db03988855578e`, including OpenGrep warmup, scanner separation, and widget reconciliation. Apply against the matching checkout and build there. Project-specific diagnostics are not included.
 
 ## Optional: build and install phone access
 
-Requires Git, npm, current Node.js (22+), and the same Pi installation. This builds Pi Web **0.24.1** and the patched **`@kkkiio/pi-web-ui` 0.4.0** native mirror. It preserves subagent report formatting, routes new browser-owned chats to matching Rex sessions, and keeps native Rex-owned chats on their existing Pi process. Large native sessions can sync the active transcript without the browser branch tree.
+Requires Git, npm, current Node.js (22+), and the same Pi installation. This builds Pi Web **0.24.1** and the patched **`@kkkiio/pi-web-ui` 0.4.0** native mirror. It preserves subagent report formatting, routes new browser-owned chats to matching Rex sessions, and keeps native Rex-owned chats on their existing Pi process. Large native sessions sync a bounded window of recent messages without the browser branch tree. The full transcript remains in native Pi, and oversized individual entries can be omitted from the browser view.
 
 ```sh
 ./install-web.sh --stage-only   # build into a new versioned directory; no activation

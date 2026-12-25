@@ -1,15 +1,40 @@
 --- a/extensions/mirror-server.ts
 +++ b/extensions/mirror-server.ts
-@@ -84,6 +84,17 @@
+@@ -84,6 +84,42 @@
    labelTimestamp?: string;
  };
  
++const SNAPSHOT_MAX_BYTES = 3 * 1024 * 1024;
++const SNAPSHOT_MAX_ENTRIES = 600;
++
++function recentSnapshotEntries<T>(entries: T[]): T[] {
++  const recent: T[] = [];
++  let bytes = 0;
++  for (let i = entries.length - 1; i >= Math.max(0, entries.length - SNAPSHOT_MAX_ENTRIES); i--) {
++    const entry = entries[i];
++    const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
++    // A huge tool result or attachment shouldn't hide nearby chat messages.
++    if (size > SNAPSHOT_MAX_BYTES / 4) continue;
++    if (bytes + size > SNAPSHOT_MAX_BYTES) break;
++    bytes += size;
++    recent.push(entry);
++  }
++  return recent.reverse();
++}
++
 +// The wire format nests each level twice (node and children array).
 +// Keep the active transcript available even if the optional tree is too deep.
 +export function snapshotTree(roots: SessionTreeNode[]): SessionTreeNode[] {
 +  let level = roots;
++  let count = 0;
++  let bytes = 0;
 +  for (let depth = 0; level.length; depth++) {
-+    if (depth === 512) return [];
++    count += level.length;
++    if (depth === 512 || count > SNAPSHOT_MAX_ENTRIES) return [];
++    for (const { children: _children, ...node } of level) {
++      bytes += Buffer.byteLength(JSON.stringify(node)) + 24;
++      if (bytes > SNAPSHOT_MAX_BYTES) return [];
++    }
 +    level = level.flatMap((node) => node.children);
 +  }
 +  return roots;
@@ -18,7 +43,7 @@
  type FileListItem = {
    name: string;
    path: string;
-@@ -158,7 +169,7 @@
+@@ -158,7 +194,7 @@
      const pkgDir = path.dirname(pkgPath);
      addCandidate(path.join(pkgDir, "dist"));
      addCandidate(path.join(pkgDir, "public"));
@@ -27,7 +52,7 @@
  
    // 3) Development fallback from current working directory
    addCandidate(path.resolve(process.cwd(), "dist"));
-@@ -192,7 +203,10 @@
+@@ -192,7 +228,10 @@
    ".woff2": "font/woff2",
  };
  
@@ -38,7 +63,7 @@
    let server: http.Server | null = null;
    let wss: WebSocketServer | null = null;
    let heartbeatTimer: NodeJS.Timeout | null = null;
-@@ -237,7 +251,8 @@
+@@ -237,7 +276,8 @@
    let mirrorStatusBase = "";
  
    function updateMirrorStatus() {
@@ -48,7 +73,7 @@
        latestCtx?.ui.setStatus("webui", "");
        return;
      }
-@@ -278,6 +293,7 @@
+@@ -278,6 +318,7 @@
    // Helper: stop the server
    // ═══════════════════════════════════════
    function stopServer() {
@@ -56,7 +81,7 @@
      viewStateScope = randomUUID();
      clearTimeout(viewStateTimer);
      viewStateTimer = undefined;
-@@ -298,14 +314,14 @@
+@@ -298,14 +339,14 @@
        clients.clear();
        try {
          wss.close();
@@ -73,7 +98,7 @@
        server = null;
      }
      mirrorUrl = "";
-@@ -437,6 +453,20 @@
+@@ -437,6 +478,20 @@
      advancedFeaturesEnabled = false;
      latestExecuteCtx = null;
      stopServer();
@@ -94,16 +119,19 @@
      liveToolEvents.clear();
      broadcast({ type: "event", event: "webui_state", payload: { advancedFeatures: false } });
      turnCount = 0;
-@@ -550,7 +580,7 @@
+@@ -549,8 +604,9 @@
+   async function buildStateSnapshot(ctx: ExtensionContext) {
      if (!navigatingTree) flushViewStates();
      // Get session entries for message history
-     const entries = ctx.sessionManager.getBranch();
+-    const entries = ctx.sessionManager.getBranch();
 -    const tree = ctx.sessionManager.getTree() as SessionTreeNode[];
-+    const tree = snapshotTree(ctx.sessionManager.getTree() as SessionTreeNode[]);
++    const branch = ctx.sessionManager.getBranch();
++    const entries = recentSnapshotEntries(branch);
++    const tree = entries.length === branch.length ? snapshotTree(ctx.sessionManager.getTree() as SessionTreeNode[]) : [];
      const leafId = ctx.sessionManager.getLeafId();
  
      // Get model info
-@@ -879,7 +909,7 @@
+@@ -879,7 +935,7 @@
                const entries = latestCtx.sessionManager.getEntries() as SessionEntry[];
                const sessionEntry = entries.find((entry) => entry.type === "session");
                if (typeof sessionEntry?.cwd === "string") dirPath = sessionEntry.cwd;
@@ -112,7 +140,7 @@
            }
            sendTo(ws, success(getFileList(dirPath)));
            break;
-@@ -1147,9 +1177,12 @@
+@@ -1147,9 +1203,12 @@
  
        // Immediately send state snapshot
        if (latestCtx) {
@@ -128,7 +156,7 @@
        }
  
        ws.on("message", (data) => {
-@@ -1190,7 +1223,7 @@
+@@ -1190,7 +1249,7 @@
          if (!aliveClient.isAlive) {
            try {
              client.terminate();
@@ -137,7 +165,7 @@
            clients.delete(client);
            changed = true;
            continue;
-@@ -1199,7 +1232,7 @@
+@@ -1199,7 +1258,7 @@
          aliveClient.isAlive = false;
          try {
            client.ping();
@@ -146,7 +174,7 @@
        }
        if (changed) updateMirrorStatus();
      }, 20000);
-@@ -1208,9 +1241,10 @@
+@@ -1208,9 +1267,10 @@
        const activeServer = server;
        if (!activeServer) return;
        try {
@@ -159,7 +187,7 @@
          });
        } catch (error) {
          cancelServerStart?.(error instanceof Error ? error : new Error(String(error)));
-@@ -1230,8 +1264,10 @@
+@@ -1230,8 +1290,10 @@
      };
  
      const onListening = (port: number) => {
@@ -172,7 +200,7 @@
        updateMirrorStatus();
  
        latestCtx?.ui.notify(`pi-web-ui: ${mirrorUrl}`, "info");
-@@ -1240,17 +1276,19 @@
+@@ -1240,17 +1302,19 @@
        resolveStart();
      };
  

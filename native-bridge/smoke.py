@@ -66,7 +66,10 @@ with tempfile.TemporaryDirectory(prefix='rex-native-smoke-') as folder:
     entries = [{'type': 'session', 'version': 3, 'id': SID, 'timestamp': timestamp, 'cwd': str(temp / 'project')}]
     for i in range(9000):
         entries.append({'type': 'custom', 'customType': 'smoke-test', 'id': f'{i:08x}',
-                        'parentId': f'{i - 1:08x}' if i else None, 'timestamp': timestamp})
+                        'parentId': f'{i - 1:08x}' if i else None, 'timestamp': timestamp,
+                        'data': 'x' * (1_000_000 if i == 8999 else 18_000 if i >= 8700 else 0)})
+    entries.append({'type': 'message', 'id': 'latest', 'parentId': f'{8999:08x}', 'timestamp': timestamp,
+                    'message': {'role': 'user', 'content': 'Recent transcript marker'}})
     seed.write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
     master, slave = pty.openpty()
     native = subprocess.Popen(['pi', '--no-extensions', '-e', str(MIRROR / 'extensions/mirror-server.ts'),
@@ -144,7 +147,11 @@ with tempfile.TemporaryDirectory(prefix='rex-native-smoke-') as folder:
                     frame = json.loads(line[6:])
                     if frame.get('event') == 'state_sync':
                         break
-                assert len(frame['payload']['entries']) >= 9000
+                recent = frame['payload']['entries']
+                assert 1 < len(recent) < 600
+                assert any(entry.get('message', {}).get('content') == 'Recent transcript marker' for entry in recent)
+                assert all(entry['id'] != f'{8999:08x}' for entry in recent)
+                assert len(line) < 4 * 1024 * 1024
                 assert frame['payload']['tree'] == []
                 assert native.poll() is None
                 print('Deep session synced without its branch tree; posting test message', flush=True)

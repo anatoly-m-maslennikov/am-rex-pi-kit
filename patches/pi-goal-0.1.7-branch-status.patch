@@ -1,21 +1,427 @@
 --- a/.pi/extensions/pi-goal/index.ts
 +++ b/.pi/extensions/pi-goal/index.ts
-@@ -404,6 +404,18 @@
- 				"info",
- 			);
- 		}
-+	});
+@@ -14,16 +14,12 @@
+ 	normalizeTokenBudget,
+ } from "./goal-state";
+ import { tokenDeltaFromUsage, type UsageSnapshot } from "./usage";
++import { subagentsAreIdle } from "./idle-gate";
++import { idleCooldownMs } from "./settings";
+ 
+ const CUSTOM_TYPE = "pi-goal";
+ const EVENT_TYPE = "pi-goal-event";
+ 
+-let goal: GoalState | null = null;
+-let statusBarEnabled = true;
+-let activeTurnStartedAt: number | null = null;
+-let activeGoalThisTurnId: string | null = null;
+-let continuationQueued = false;
+-
+ // The `content` field is what the LLM sees in the conversation history.
+ // Every goal event MUST carry actionable text — never a cryptic marker.
+ // The TUI renderer collapses long bodies down to a compact badge for humans.
+@@ -83,37 +79,8 @@
+ 	return { goal: null, statusBarEnabled: true };
+ }
+ 
+-function updateStatusBar(ctx: ExtensionContext) {
+-	ctx.ui.setStatus(CUSTOM_TYPE, statusBarEnabled ? statusLine(goal) ?? "" : "");
+-}
+-
+ const ACTIVE_GOAL_TOOL_NAMES = ["get_goal", "update_goal"];
+ 
+-// Expose read/update tools to the LLM only while a goal is actively being pursued.
+-// Keep create_goal available so the model can set or replace a goal when explicitly asked.
+-function syncGoalTools(pi: ExtensionAPI) {
+-	const wantActiveTools = goal?.status === "active";
+-	const active = new Set(pi.getActiveTools());
+-	active.add("create_goal");
+-	for (const name of ACTIVE_GOAL_TOOL_NAMES) (wantActiveTools ? active.add(name) : active.delete(name));
+-	pi.setActiveTools(Array.from(active));
+-}
+-
+-function persist(pi: ExtensionAPI, ctx: ExtensionContext, next: GoalState | null) {
+-	goal = next;
+-	if (next?.status !== "active") {
+-		continuationQueued = false;
+-	}
+-	pi.appendEntry(CUSTOM_TYPE, { goal: next, statusBarEnabled });
+-	updateStatusBar(ctx);
+-	syncGoalTools(pi);
+-}
+-
+-function persistSettings(pi: ExtensionAPI, ctx: ExtensionContext) {
+-	pi.appendEntry(CUSTOM_TYPE, { goal, statusBarEnabled });
+-	updateStatusBar(ctx);
+-}
+-
+ function continuationPrompt(state: GoalState): string {
+ 	const tokenBudget = state.tokenBudget == null ? "none" : String(state.tokenBudget);
+ 	const remainingTokens = state.tokenBudget == null ? "n/a" : String(Math.max(0, state.tokenBudget - state.tokensUsed));
+@@ -142,9 +109,7 @@
+ - Identify any missing, incomplete, weakly verified, or uncovered requirement.
+ - Treat uncertainty as not achieved; do more verification or continue the work.
+ 
+-Do not rely on intent, partial progress, elapsed effort, memory of earlier work, or a plausible final answer as proof of completion. Only mark the goal achieved when the audit shows that the objective has actually been achieved and no required work remains. If any requirement is missing, incomplete, or unverified, keep working instead of marking the goal complete. If the objective is achieved, call update_goal with status \"complete\" so usage accounting is preserved.
+-
+-Do not call update_goal unless the goal is complete. Do not mark a goal complete merely because the budget is nearly exhausted or because you are stopping work.`;
++Do not rely on intent, partial progress, elapsed effort, memory of earlier work, or a plausible final answer as proof of completion. Only mark the goal achieved when the audit shows that the objective has actually been achieved and no required work remains. If the objective is achieved, call update_goal with status \"complete\". Otherwise, distinguish a blocked milestone from a blocked goal. A failed gate, unfinished checklist item, or open policy question does not block the goal if you can still reduce uncertainty or fix an in-scope defect without that answer. Before declaring blocked, identify which remaining steps depend on the decision and look for independent work within existing permissions: inspect current evidence, classify failures, fix clearly authorized defects, or prepare a reviewable proposal without adopting it. Continue with the best concrete step; do not repeat unchanged checks or invent busywork. Only when no useful authorized step remains, call update_goal with status \"blocked\". In reason, say what you checked or finished and why remaining work depends on the blocker. In resumeWhen, ask exactly one answerable question: the first operator decision, missing input, or evidence needed to unlock useful work. If there are real alternatives for that decision, name them and recommend one. Do not bundle independent questions or just list issues. Wait for the answer; when the operator resumes the goal, reassess and ask the next question only if it is still needed. If nobody can act yet, name the external event you are waiting for instead. Never change gate scope or policy without authorization. Do not mark the goal blocked just because current subagents are still working, and do not mark the goal complete merely because you are stopping work.`;
+ }
+ 
+ function budgetLimitPrompt(state: GoalState): string {
+@@ -166,17 +131,114 @@
+ Do not call update_goal unless the goal is actually complete.`;
+ }
+ 
+-function queueContinuation(pi: ExtensionAPI, state: GoalState) {
+-	if (continuationQueued || state.status !== "active") return;
+-	continuationQueued = true;
+-	queueMicrotask(() => {
+-		continuationQueued = false;
+-		if (!goal || goal.id !== state.id || goal.status !== "active") return;
+-		emitGoalEvent(pi, "continuation", goal, { triggerTurn: true, deliverAs: "followUp" });
+-	});
+-}
+-
+ export default function piGoal(pi: ExtensionAPI) {
++	// Multiple in-process sessions can load the same extension module.
++	let goal: GoalState | null = null;
++	let statusBarEnabled = true;
++	let activeTurnStartedAt: number | null = null;
++	let activeGoalThisTurnId: string | null = null;
++	let continuation: { ctx: ExtensionContext; goalId: string } | undefined;
++	let retry: ReturnType<typeof setTimeout> | undefined;
++	let checking = false;
++	const cooldown = idleCooldownMs();
++	let idleSince: number | undefined;
++	let activity = 0;
 +
++	function resetIdleWindow() {
++		idleSince = undefined;
++		activity++;
++	}
++
++	const unsubscribeActivity = ["subagent:async-started", "subagents:created", "subagents:started"]
++		.map((event) => pi.events.on(event, resetIdleWindow));
++	pi.on("agent_start", resetIdleWindow);
++
++	function updateStatusBar(ctx: ExtensionContext) {
++		ctx.ui.setStatus(CUSTOM_TYPE, statusBarEnabled ? statusLine(goal) ?? "" : "");
++	}
++
++	// Only an active goal exposes read/update tools; keep create_goal available.
++	function syncGoalTools(pi: ExtensionAPI) {
++		const wantActiveTools = goal?.status === "active";
++		const active = new Set(pi.getActiveTools());
++		active.add("create_goal");
++		for (const name of ACTIVE_GOAL_TOOL_NAMES) (wantActiveTools ? active.add(name) : active.delete(name));
++		pi.setActiveTools(Array.from(active));
++	}
++
++	function persist(pi: ExtensionAPI, ctx: ExtensionContext, next: GoalState | null) {
++		goal = next;
++		if (next?.status !== "active") cancelContinuation();
++		pi.appendEntry(CUSTOM_TYPE, { goal: next, statusBarEnabled });
++		updateStatusBar(ctx);
++		syncGoalTools(pi);
++	}
++
++	function persistSettings(pi: ExtensionAPI, ctx: ExtensionContext) {
++		pi.appendEntry(CUSTOM_TYPE, { goal, statusBarEnabled });
++		updateStatusBar(ctx);
++	}
++
++	function cancelContinuation() {
++		continuation = undefined;
++		resetIdleWindow();
++		clearTimeout(retry);
++		retry = undefined;
++	}
++
++	function mainIsIdle(ctx: ExtensionContext) {
++		return ctx.isIdle() && !ctx.hasPendingMessages();
++	}
++
++	function recheckIn(ms = 2_000) {
++		retry = setTimeout(() => {
++			retry = undefined;
++			void checkContinuation();
++		}, ms);
++	}
++
++	async function checkContinuation() {
++		const request = continuation;
++		if (!request || checking || retry) return;
++		if (!mainIsIdle(request.ctx)) {
++			resetIdleWindow();
++			recheckIn();
++			return;
++		}
++		checking = true;
++		const observedActivity = activity;
++		try {
++			const idle = await subagentsAreIdle(pi).catch(() => false);
++			if (continuation !== request || goal?.id !== request.goalId || goal.status !== "active") return;
++			if (!idle || !mainIsIdle(request.ctx) || observedActivity !== activity) {
++				resetIdleWindow();
++				recheckIn();
++				return;
++			}
++			idleSince ??= performance.now();
++			const remaining = cooldown - (performance.now() - idleSince);
++			// Recheck local status during the idle window; never send a model prompt early.
++			if (remaining > 0) {
++				recheckIn(Math.min(2_000, Math.ceil(remaining)));
++				return;
++			}
++			cancelContinuation();
++			emitGoalEvent(pi, "continuation", goal, { triggerTurn: true, deliverAs: "followUp" });
++		} finally {
++			checking = false;
++			if (continuation && continuation !== request) void checkContinuation();
++		}
++	}
++
++	function queueContinuation(ctx: ExtensionContext, state: GoalState) {
++		if (state.status !== "active") return;
++		if (continuation?.goalId !== state.id) {
++			cancelContinuation();
++			continuation = { ctx, goalId: state.id };
++		}
++		void checkContinuation();
++	}
++
+ 	pi.registerMessageRenderer(EVENT_TYPE, (message, { expanded }, theme) => {
+ 		const details = message.details as { kind?: GoalEventKind; goal?: GoalState | null; timestamp?: number } | undefined;
+ 		const kind = details?.kind ?? "continuation";
+@@ -269,10 +331,11 @@
+ 	pi.registerTool({
+ 		name: "update_goal",
+ 		label: "Update Goal",
+-		description: "Mark the current thread goal complete. This tool only accepts status=complete and final turn usage is accounted by the runtime.",
+-		promptSnippet: "Mark the current goal complete after a strict completion audit",
++		description: "Mark the active goal complete after verification, or blocked when no useful work remains until a prerequisite changes.",
++		promptSnippet: "Record verified completion or a blocker that prevents further progress",
+ 		promptGuidelines: [
+-			"Use update_goal only when the current pi-goal objective is fully achieved and verified against concrete evidence.",
++			"Use complete only when the objective is fully achieved and verified against concrete evidence.",
++			"Use blocked only when no useful authorized work remains. A failed gate or open question alone is not enough. Explain what you checked or completed and record the exact decision or evidence needed to resume.",
+ 			"Do not use update_goal to pause, resume, abandon, or budget-limit a goal.",
+ 		],
+ 		parameters: {
+@@ -280,21 +343,36 @@
+ 			properties: {
+ 				status: {
+ 					type: "string",
+-					enum: ["complete"],
+-					description: "Only complete is accepted.",
++					enum: ["complete", "blocked"],
+ 				},
++				reason: { type: "string", maxLength: 1000, description: "Required for blocked: what prevents further progress." },
++				resumeWhen: { type: "string", maxLength: 1000, description: "Required for blocked: one direct question for the operator, or the external event needed to resume." },
+ 			},
+ 			required: ["status"],
+ 			additionalProperties: false,
+ 		} as any,
+ 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+-			if (params.status !== "complete") {
+-				return { content: [{ type: "text", text: "update_goal only accepts status=complete." }], isError: true };
++			if (params.status !== "complete" && params.status !== "blocked") {
++				return { content: [{ type: "text", text: "Expected complete or blocked." }], isError: true };
+ 			}
+-			if (!goal) {
+-				return { content: [{ type: "text", text: "No goal is set." }], isError: true };
++			if (goal?.status !== "active") {
++				return { content: [{ type: "text", text: "No active goal is set." }], isError: true };
+ 			}
+ 			const now = Date.now();
++			if (params.status === "blocked") {
++				const reason = typeof params.reason === "string" ? params.reason.trim() : "";
++				const resumeWhen = typeof params.resumeWhen === "string" ? params.resumeWhen.trim() : "";
++				if (!reason || !resumeWhen || reason.length > 1000 || resumeWhen.length > 1000) {
++					return { content: [{ type: "text", text: "Blocked requires reason and resumeWhen (1–1000 characters each)." }], isError: true };
++				}
++				const next: GoalState = { ...goal, status: "blocked", blocker: { reason, resumeWhen }, updatedAt: now };
++				persist(pi, ctx, next);
++				ctx.ui.notify(`Goal blocked\n${resumeWhen}`, "warning");
++				return {
++					content: [{ type: "text", text: `Goal blocked: ${reason}\nQuestion or prerequisite: ${resumeWhen}\nThis was shown to the operator. If responding in chat, lead with that one question or request and wait for the answer. Do not add a list of other questions. Automatic continuation is off.` }],
++					details: { goal: next },
++				};
++			}
+ 			const next: GoalState = { ...goal, status: "complete", updatedAt: now };
+ 			persist(pi, ctx, next);
+ 			emitGoalEvent(pi, "complete", next);
+@@ -318,7 +396,11 @@
+ 
+ 			if (!trimmed || trimmed === "status") {
+ 				if (!goal) ctx.ui.notify("Usage: /goal [--tokens 50k] <objective>", "info");
+-				else ctx.ui.notify(`${statusLine(goal)}\nObjective: ${goal.objective}\nStatus bar: ${statusBarEnabled ? "on" : "off"}`, "info");
++				else {
++					const blocker = goal.status === "blocked" && goal.blocker;
++					const details = blocker ? `\nBlocker: ${blocker.reason}\nResume when: ${blocker.resumeWhen}` : "";
++					ctx.ui.notify(`${statusLine(goal)}\nObjective: ${goal.objective}${details}\nStatus bar: ${statusBarEnabled ? "on" : "off"}`, "info");
++				}
+ 				return;
+ 			}
+ 
+@@ -346,11 +428,16 @@
+ 					ctx.ui.notify("No goal is set.", "warning");
+ 					return;
+ 				}
++				if (trimmed === "pause" && goal.status === "blocked") {
++					ctx.ui.notify("Goal is blocked and already waiting. Use /goal status to see why.", "info");
++					return;
++				}
+ 				const status: GoalStatus = trimmed === "pause" ? "paused" : "active";
+ 				const next = { ...goal, status, updatedAt: now };
++				if (status === "active") delete next.blocker;
+ 				persist(pi, ctx, next);
+ 				emitGoalEvent(pi, status === "active" ? "resumed" : "paused", next);
+-				if (status === "active" && ctx.isIdle()) queueContinuation(pi, next);
++				if (status === "active") queueContinuation(ctx, next);
+ 				return;
+ 			}
+ 
+@@ -377,7 +464,7 @@
+ 		const restored = latestStateFromSession(ctx);
+ 		goal = restored.goal;
+ 		statusBarEnabled = restored.statusBarEnabled;
+-		continuationQueued = false;
++		cancelContinuation();
+ 		activeTurnStartedAt = null;
+ 		activeGoalThisTurnId = null;
+ 		// Keep create_goal available, and hide read/update tools unless there is an active goal to pursue.
+@@ -397,7 +484,7 @@
+ 		updateStatusBar(ctx);
+ 		if (goal?.status === "active") {
+ 			// Fresh session_start with an active goal restored from disk.
+-			// Notify the human; the next agent_end will deliver the full
++			// Notify the human; after the next settled run, the idle gate delivers the full
+ 			// continuation prompt to the LLM via queueContinuation.
+ 			ctx.ui.notify(
+ 				`⚑ Goal restored: ${truncateObjective(goal.objective)}\nUse /goal pause to stop continuation, or /goal clear to remove it.`,
+@@ -406,6 +493,18 @@
+ 		}
+ 	});
+ 
 +	pi.on("session_tree", (_event, ctx) => {
 +		// The goal belongs to the selected branch, not the old in-memory leaf.
 +		const restored = latestStateFromSession(ctx);
 +		goal = restored.goal;
 +		statusBarEnabled = restored.statusBarEnabled;
-+		continuationQueued = false;
++		cancelContinuation();
 +		activeTurnStartedAt = null;
 +		activeGoalThisTurnId = null;
 +		updateStatusBar(ctx);
 +		syncGoalTools(pi);
++	});
++
+ 	pi.on("turn_start", (_event, _ctx) => {
+ 		activeTurnStartedAt = Date.now();
+ 		activeGoalThisTurnId = goal?.status === "active" ? goal.id : null;
+@@ -428,8 +527,15 @@
+ 		}
  	});
  
- 	pi.on("turn_start", (_event, _ctx) => {
+-	pi.on("agent_end", (_event, ctx) => {
+-		if (!goal || goal.status !== "active" || ctx.hasPendingMessages()) return;
+-		queueContinuation(pi, goal);
++	pi.on("agent_settled", (event, ctx) => {
++		if (event.aborted) {
++			cancelContinuation();
++			return;
++		}
++		if (goal?.status === "active") queueContinuation(ctx, goal);
+ 	});
++	pi.on("session_shutdown", () => {
++		cancelContinuation();
++		for (const unsubscribe of unsubscribeActivity) unsubscribe();
++	});
+ }
+--- a/.pi/extensions/pi-goal/goal-state.ts
++++ b/.pi/extensions/pi-goal/goal-state.ts
+@@ -1,10 +1,11 @@
+-export type GoalStatus = "active" | "paused" | "budget_limited" | "complete";
++export type GoalStatus = "active" | "paused" | "blocked" | "budget_limited" | "complete";
+ 
+ export type GoalState = {
+ 	version: 1;
+ 	id: string;
+ 	objective: string;
+ 	status: GoalStatus;
++	blocker?: { reason: string; resumeWhen: string };
+ 	tokenBudget: number | null;
+ 	tokensUsed: number;
+ 	timeUsedSeconds: number;
+@@ -60,6 +61,7 @@
+ 	const budget = state.tokenBudget ? ` (${formatTokens(state.tokensUsed)} / ${formatTokens(state.tokenBudget)})` : ` (${formatElapsed(state.timeUsedSeconds)})`;
+ 	if (state.status === "active") return `Pursuing goal${budget}`;
+ 	if (state.status === "paused") return "Goal paused (/goal resume)";
++	if (state.status === "blocked") return "Goal blocked (/goal status)";
+ 	if (state.status === "budget_limited") return state.tokenBudget ? `Goal unmet${budget}` : "Goal abandoned";
+ 	return `Goal achieved${budget}`;
+ }
+--- /dev/null
++++ b/.pi/extensions/pi-goal/idle-gate.ts
+@@ -0,0 +1,44 @@
++import { randomUUID } from "node:crypto";
++import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
++
++type Work = { status?: string; settling?: boolean };
++type Snapshot = { success?: boolean; data?: {
++	fleet?: { totalActive?: number };
++	agents?: Work[];
++	workflows?: Work[];
++} };
++
++function query(pi: ExtensionAPI, request: string, replyPrefix: string, params: object = {}) {
++	const requestId = randomUUID();
++	return new Promise<Snapshot | undefined>((resolve) => {
++		const finish = (value?: Snapshot) => {
++			clearTimeout(timeout);
++			unsubscribe();
++			resolve(value?.success ? value : undefined);
++		};
++		const unsubscribe = pi.events.on(`${replyPrefix}${requestId}`, (snapshot) => finish(snapshot as Snapshot));
++		const timeout = setTimeout(finish, 1_000);
++		pi.events.emit(request, { requestId, ...params });
++	});
++}
++
++function isQuiet(work: Work[] | undefined) {
++	return Array.isArray(work) && work.every(({ status, settling }) =>
++		!!status && !settling && !["running", "queued", "pending", "starting", "stopping"].includes(status));
++}
++
++export async function subagentsAreIdle(pi: ExtensionAPI) {
++	const tools = new Set(pi.getAllTools().map(({ name }) => name));
++	const checks: Promise<boolean>[] = [];
++	if (tools.has("subagent_status")) {
++		checks.push(query(pi, "subagents:rpc:v1:request", "subagents:rpc:v1:reply:", { version: 1, method: "status" })
++			.then((reply) => reply?.data?.fleet?.totalActive === 0));
++	}
++	if (tools.has("Agent") || tools.has("SubagentWorkflow")) {
++		checks.push(query(pi, "subagents:rpc:list", "subagents:rpc:list:reply:")
++			.then((reply) => isQuiet(reply?.data?.agents)));
++		checks.push(query(pi, "subagents:rpc:workflow_list", "subagents:rpc:workflow_list:reply:")
++			.then((reply) => isQuiet(reply?.data?.workflows)));
++	}
++	return (await Promise.all(checks)).every(Boolean);
++}
+--- /dev/null
++++ b/.pi/extensions/pi-goal/settings.ts
+@@ -0,0 +1,14 @@
++import { readFileSync } from "node:fs";
++import { homedir } from "node:os";
++import { join } from "node:path";
++
++export function idleCooldownMs() {
++	const path = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "pi-goal.json");
++	try {
++		const seconds = JSON.parse(readFileSync(path, "utf8"))?.idleCooldownSeconds;
++		if (typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
++	} catch {
++		// Missing or invalid configuration uses the default.
++	}
++	return 120_000;
++}

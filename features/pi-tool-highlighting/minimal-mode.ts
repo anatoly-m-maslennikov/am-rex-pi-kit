@@ -16,7 +16,7 @@
  * Then use ctrl+o to toggle between minimal (collapsed) and full (expanded) views.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	createBashToolDefinition,
 	createEditToolDefinition,
@@ -28,7 +28,7 @@ import {
 	formatReadLineRange,
 	highlightCode,
 } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { type Color, colorToRgb, foregroundAnsi, indexedColor, mixColors, rgbColor, Text } from "@earendil-works/pi-tui";
 import { homedir } from "os";
 
 /**
@@ -80,6 +80,88 @@ function highlightShellCommand(command: string): string {
 	return [shell(lines[0]), python(lines.slice(1, end).join("\n")), shell(lines.slice(end).join("\n"))].join("\n");
 }
 
+function luminance(color: Color): number {
+	const { r, g, b } = colorToRgb(color);
+	const linear = (value: number) => {
+		const channel = value / 255;
+		return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+	};
+	return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+}
+
+function muteWarmAndGreen(color: Color, appearance: Theme["appearance"]): Color {
+	const { r, g, b } = colorToRgb(color);
+	const max = Math.max(r, g, b);
+	const spread = max - Math.min(r, g, b);
+	if (spread < 18) return color;
+	const hue = (60 * (max === r ? (g - b) / spread : max === g ? 2 + (b - r) / spread : 4 + (r - g) / spread) + 360) % 360;
+	const dark = appearance === "dark";
+	if (hue < 18 || hue >= 345) return dark ? rgbColor(172, 139, 141) : rgbColor(128, 91, 96);
+	if (hue < 62) return dark ? rgbColor(163, 151, 126) : rgbColor(117, 99, 72);
+	if (hue < 169) return dark ? rgbColor(136, 158, 141) : rgbColor(81, 107, 87);
+	return color;
+}
+
+function softenToolSyntax(highlighted: string, theme: Theme): string {
+	const background = theme.colors.toolSuccessBg;
+	const bgLum = luminance(background);
+	const contrast = (color: Color) => {
+		const fgLum = luminance(color);
+		return (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
+	};
+	const mode = theme.getColorMode();
+	const base = foregroundAnsi(theme.colors.toolOutput, mode);
+	const palette = new Map<string, string>();
+	const colored = highlighted.replace(/\x1b\[([0-9;:]*)m/g, (sequence, params: string) => {
+		const cached = palette.get(sequence);
+		if (cached) return cached;
+		if (params.includes(":") && !/^(?:38|48|58):[25]:/.test(params)) return sequence;
+		const normalized = params.replace(/^((?:38|48|58):2):[^:]*:(?=\d+:\d+:\d+$)/, "$1:").replaceAll(":", ";");
+		const codes = (normalized || "0").split(";").map(Number);
+		const out: string[] = [];
+		for (let i = 0; i < codes.length; i++) {
+			const code = codes[i];
+			let original: Color | undefined;
+			if (code === 0 || code === 39) {
+				out.push((code === 0 ? "\x1b[0m" : "") + base);
+				continue;
+			}
+			if (code === 38 && codes[i + 1] === 2 && i + 4 < codes.length) {
+				original = rgbColor(codes[i + 2], codes[i + 3], codes[i + 4]);
+				i += 4;
+			} else if (code === 38 && codes[i + 1] === 5 && i + 2 < codes.length) {
+				original = indexedColor(codes[i + 2]);
+				i += 2;
+			} else if (code >= 30 && code <= 37) {
+				original = indexedColor(code - 30);
+			} else if (code >= 90 && code <= 97) {
+				original = indexedColor(code - 82);
+			} else {
+				// Preserve non-foreground styling and keep compound background color parameters intact.
+				const size = (code === 48 || code === 58) && codes[i + 1] === 2 ? 5 : (code === 48 || code === 58) && codes[i + 1] === 5 ? 3 : 1;
+				out.push(`\x1b[${codes.slice(i, i + size).join(";")}m`);
+				i += size - 1;
+				continue;
+			}
+			const token = muteWarmAndGreen(original, theme.appearance);
+			const target = Math.max(4.5, Math.min(5.4, 1 + (contrast(token) - 1) * 0.7));
+			let low = 0;
+			let high = 1;
+			// Move each color toward the card background, not toward a common gray.
+			for (let step = 0; step < 8; step++) {
+				const amount = (low + high) / 2;
+				if (contrast(mixColors(token, background, amount, "srgb")) >= target) low = amount;
+				else high = amount;
+			}
+			out.push(foregroundAnsi(mixColors(token, background, low, "srgb"), mode));
+		}
+		const ansi = out.join("");
+		palette.set(sequence, ansi);
+		return ansi;
+	});
+	return base + colored + "\x1b[39m";
+}
+
 export default function (pi: ExtensionAPI) {
 	const tools = createBuiltInTools(process.cwd());
 
@@ -128,10 +210,10 @@ export default function (pi: ExtensionAPI) {
 		renderCall(args, theme, _context) {
 			const command = args.command || "...";
 			const timeout = args.timeout as number | undefined;
-			const timeoutSuffix = timeout ? theme.fg("muted", ` (timeout ${timeout}s)`) : "";
+			const timeoutSuffix = timeout ? theme.fg("toolOutput", ` (timeout ${timeout}s)`) : "";
 
-			const highlighted = args.command ? highlightShellCommand(command) : theme.fg("toolOutput", command);
-			return new Text(theme.fg("toolTitle", "$ ") + highlighted + timeoutSuffix, 0, 0);
+			const highlighted = args.command ? softenToolSyntax(highlightShellCommand(command), theme) : theme.fg("toolOutput", command);
+			return new Text(theme.fg("toolOutput", "$ ") + highlighted + timeoutSuffix, 0, 0);
 		},
 
 		renderResult(result, { expanded }, theme, _context) {
@@ -156,7 +238,7 @@ export default function (pi: ExtensionAPI) {
 				return new Text("", 0, 0);
 			}
 
-			return new Text(`\n${output}`, 0, 0);
+			return new Text(`\n${softenToolSyntax(output, theme)}`, 0, 0);
 		},
 	});
 
@@ -185,7 +267,7 @@ export default function (pi: ExtensionAPI) {
 			if (result.content.some((c) => c.type === "text" && c.text)) {
 				const textContent = result.content.find((c) => c.type === "text");
 				if (textContent?.type === "text" && textContent.text) {
-					return new Text(`\n${theme.fg("error", textContent.text)}`, 0, 0);
+					return new Text(`\n${softenToolSyntax(theme.fg("error", textContent.text), theme)}`, 0, 0);
 				}
 			}
 
@@ -222,7 +304,7 @@ export default function (pi: ExtensionAPI) {
 			// For errors, show the error message
 			const text = textContent.text;
 			if (text.includes("Error") || text.includes("error")) {
-				return new Text(`\n${theme.fg("error", text)}`, 0, 0);
+				return new Text(`\n${softenToolSyntax(theme.fg("error", text), theme)}`, 0, 0);
 			}
 
 			// Otherwise show the text (would be nice to show actual diff here)
