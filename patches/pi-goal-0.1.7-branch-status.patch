@@ -1,6 +1,14 @@
 --- a/.pi/extensions/pi-goal/index.ts
 +++ b/.pi/extensions/pi-goal/index.ts
-@@ -14,16 +14,12 @@
+@@ -3,6 +3,7 @@
+ import {
+ 	accountGoalTurn,
+ 	createGoalState,
++	formatGoalStatus,
+ 	goalEventStatus,
+ 	goalUsage,
+ 	parseTokenBudget,
+@@ -14,16 +15,12 @@
  	normalizeTokenBudget,
  } from "./goal-state";
  import { tokenDeltaFromUsage, type UsageSnapshot } from "./usage";
@@ -19,7 +27,7 @@
  // The `content` field is what the LLM sees in the conversation history.
  // Every goal event MUST carry actionable text — never a cryptic marker.
  // The TUI renderer collapses long bodies down to a compact badge for humans.
-@@ -31,8 +27,9 @@
+@@ -31,8 +28,9 @@
  	switch (kind) {
  		case "active":
  		case "continuation":
@@ -30,7 +38,7 @@
  		case "budget_limited":
  			return budgetLimitPrompt(state);
  		case "paused":
-@@ -83,37 +80,8 @@
+@@ -83,37 +81,8 @@
  	return { goal: null, statusBarEnabled: true };
  }
  
@@ -68,7 +76,7 @@
  function continuationPrompt(state: GoalState): string {
  	const tokenBudget = state.tokenBudget == null ? "none" : String(state.tokenBudget);
  	const remainingTokens = state.tokenBudget == null ? "n/a" : String(Math.max(0, state.tokenBudget - state.tokensUsed));
-@@ -142,9 +110,7 @@
+@@ -142,9 +111,7 @@
  - Identify any missing, incomplete, weakly verified, or uncovered requirement.
  - Treat uncertainty as not achieved; do more verification or continue the work.
  
@@ -79,7 +87,7 @@
  }
  
  function budgetLimitPrompt(state: GoalState): string {
-@@ -166,17 +132,142 @@
+@@ -166,18 +133,143 @@
  Do not call update_goal unless the goal is actually complete.`;
  }
  
@@ -94,6 +102,7 @@
 -}
 -
  export default function piGoal(pi: ExtensionAPI) {
+-	pi.registerMessageRenderer(EVENT_TYPE, (message, { expanded }, theme) => {
 +	// Multiple in-process sessions can load the same extension module.
 +	let goal: GoalState | null = null;
 +	let statusBarEnabled = true;
@@ -229,10 +238,22 @@
 +		void checkContinuation();
 +	}
 +
- 	pi.registerMessageRenderer(EVENT_TYPE, (message, { expanded }, theme) => {
++	pi.registerMessageRenderer(EVENT_TYPE, (message, { expanded, keyText }, theme) => {
  		const details = message.details as { kind?: GoalEventKind; goal?: GoalState | null; timestamp?: number } | undefined;
  		const kind = details?.kind ?? "continuation";
-@@ -269,10 +360,11 @@
+ 		const state = details?.goal ?? null;
+@@ -185,7 +277,9 @@
+ 		box.addChild(new Text(theme.fg("customMessageLabel", theme.bold("Goal")), 0, 0));
+ 		box.addChild(new Spacer(1));
+ 		if (!expanded) {
+-			box.addChild(new Text(`${theme.fg("customMessageText", goalEventStatus(kind))} ${theme.fg("dim", "(ctrl+o to expand)")}`, 0, 0));
++			const key = keyText?.("app.tools.expand");
++			const hint = key ? ` ${theme.fg("dim", `(${key} to expand)`)}` : "";
++			box.addChild(new Text(`${theme.fg("customMessageText", goalEventStatus(kind))}${hint}`, 0, 0));
+ 			return box;
+ 		}
+ 		const lines = [
+@@ -269,10 +363,11 @@
  	pi.registerTool({
  		name: "update_goal",
  		label: "Update Goal",
@@ -247,7 +268,7 @@
  			"Do not use update_goal to pause, resume, abandon, or budget-limit a goal.",
  		],
  		parameters: {
-@@ -280,21 +372,44 @@
+@@ -280,21 +375,44 @@
  			properties: {
  				status: {
  					type: "string",
@@ -298,22 +319,17 @@
  			const next: GoalState = { ...goal, status: "complete", updatedAt: now };
  			persist(pi, ctx, next);
  			emitGoalEvent(pi, "complete", next);
-@@ -318,7 +433,13 @@
+@@ -318,7 +436,8 @@
  
  			if (!trimmed || trimmed === "status") {
  				if (!goal) ctx.ui.notify("Usage: /goal [--tokens 50k] <objective>", "info");
 -				else ctx.ui.notify(`${statusLine(goal)}\nObjective: ${goal.objective}\nStatus bar: ${statusBarEnabled ? "on" : "off"}`, "info");
-+				else {
-+					const blocker = goal.status === "blocked" && goal.blocker;
-+					const details = blocker ? `\nBlocker: ${blocker.reason}\nResume when: ${blocker.resumeWhen}` : "";
-+					const wait = goal.status === "active" ? `\nContinuation: ${waitStatus(ctx)}` : "";
-+					const progress = goal.lastProgress ? `\nLast progress: ${goal.lastProgress}` : "";
-+					ctx.ui.notify(`${statusLine(goal)}\nObjective: ${goal.objective}${details}${wait}${progress}\nStatus bar: ${statusBarEnabled ? "on" : "off"}`, "info");
-+				}
++				else ctx.ui.notify(formatGoalStatus(goal, goal.status === "active" ? waitStatus(ctx) : undefined,
++					(label) => ctx.ui.theme.bold(`• ${label} •`)), "info");
  				return;
  			}
  
-@@ -341,16 +462,28 @@
+@@ -341,16 +460,28 @@
  				return;
  			}
  
@@ -344,7 +360,7 @@
  				return;
  			}
  
-@@ -374,10 +507,11 @@
+@@ -374,10 +505,11 @@
  	});
  
  	pi.on("session_start", (event, ctx) => {
@@ -357,7 +373,7 @@
  		activeTurnStartedAt = null;
  		activeGoalThisTurnId = null;
  		// Keep create_goal available, and hide read/update tools unless there is an active goal to pursue.
-@@ -397,7 +531,7 @@
+@@ -397,7 +529,7 @@
  		updateStatusBar(ctx);
  		if (goal?.status === "active") {
  			// Fresh session_start with an active goal restored from disk.
@@ -366,7 +382,7 @@
  			// continuation prompt to the LLM via queueContinuation.
  			ctx.ui.notify(
  				`⚑ Goal restored: ${truncateObjective(goal.objective)}\nUse /goal pause to stop continuation, or /goal clear to remove it.`,
-@@ -406,6 +540,19 @@
+@@ -406,6 +538,19 @@
  		}
  	});
  
@@ -386,7 +402,7 @@
  	pi.on("turn_start", (_event, _ctx) => {
  		activeTurnStartedAt = Date.now();
  		activeGoalThisTurnId = goal?.status === "active" ? goal.id : null;
-@@ -428,8 +575,21 @@
+@@ -428,8 +573,21 @@
  		}
  	});
  
@@ -429,7 +445,7 @@
  	tokenBudget: number | null;
  	tokensUsed: number;
  	timeUsedSeconds: number;
-@@ -60,6 +64,7 @@
+@@ -60,10 +64,26 @@
  	const budget = state.tokenBudget ? ` (${formatTokens(state.tokensUsed)} / ${formatTokens(state.tokenBudget)})` : ` (${formatElapsed(state.timeUsedSeconds)})`;
  	if (state.status === "active") return `Pursuing goal${budget}`;
  	if (state.status === "paused") return "Goal paused (/goal resume)";
@@ -437,6 +453,25 @@
  	if (state.status === "budget_limited") return state.tokenBudget ? `Goal unmet${budget}` : "Goal abandoned";
  	return `Goal achieved${budget}`;
  }
+ 
++export function formatGoalStatus(state: GoalState, continuation?: string, heading = (label: string) => label): string {
++	const limit = state.tokenBudget == null
++		? "Token budget: no limit"
++		: `Tokens remaining: ${formatTokens(Math.max(0, state.tokenBudget - state.tokensUsed))}`;
++	const lines = [heading("Goal"), state.objective, heading("Status"), statusLine(state), limit];
++	if (continuation) lines.push(`Continuation: ${continuation}`);
++	if (state.status === "blocked" && state.blocker) {
++		lines.push(heading("Blocker"), state.blocker.reason, heading("What’s needed to resume"), state.blocker.resumeWhen);
++	}
++	const progress = Array.from((state.lastProgress ?? "").replace(/\s+/g, " ").trim());
++	const preview = progress.length > 140 ? `${progress.slice(0, 139).join("").trimEnd()}…` : progress.join("");
++	lines.push(heading("Last progress"), preview || "None recorded yet.");
++	return lines.join("\n");
++}
++
+ export function goalUsage(state: GoalState): string {
+ 	if (state.tokenBudget != null) return `${formatTokens(state.tokensUsed)} / ${formatTokens(state.tokenBudget)} tokens`;
+ 	return formatElapsed(state.timeUsedSeconds);
 --- /dev/null
 +++ b/.pi/extensions/pi-goal/idle-gate.ts
 @@ -0,0 +1,44 @@

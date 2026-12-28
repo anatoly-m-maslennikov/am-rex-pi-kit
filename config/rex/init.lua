@@ -20,15 +20,33 @@ rex.action{
   title = "New Tab in Current Folder",
   category = "Tab",
   run = function(ctx)
+    local view, view_err = rex.session.view{}
+    if not view then error(view_err, 0) end
+    local next_tab
+    for i, tab in ipairs(view.windows or {}) do
+      if tab.window_id == view.active_window_id then
+        next_tab = view.windows[i + 1]
+        break
+      end
+    end
     local cwd
     if ctx.block_id then cwd = focused_terminal_cwd() end
+    -- Activate on creation so the Mac client selects the new tab as it appears.
     local window, err = rex.session.new_window{
+      focus = true,
       layout = rex.layout.block{
         flavor = "com.superlogical.terminal.shell",
         options = { cwd = cwd },
       },
     }
     if not window then error(err, 0) end
+    local move_err
+    if next_tab then
+      local _
+      _, move_err = rex.session.move_window{ window_id = window.window_id, before_window_id = next_tab.window_id }
+    end
+    local _, focus_err = rex.session.focus_window{ window_id = window.window_id }
+    if move_err or focus_err then error(move_err or focus_err, 0) end
     return { window_id = window.window_id, block_ids = window.block_ids }
   end,
 }

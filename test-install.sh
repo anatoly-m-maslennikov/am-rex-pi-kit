@@ -17,6 +17,11 @@ printf '%s\n' '{"widget":{"position":"above"},"format":{"enabled":false}}' > "$l
 test ! -e "$XDG_CONFIG_HOME"
 ./install.sh --apply --skip-packages >/dev/null
 test -z "$(./install.sh --apply --skip-packages)"
+goal_config="$PI_CODING_AGENT_DIR/pi-goal.json"
+python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["idleCooldownSeconds"] == 30' "$goal_config"
+printf '%s\n' '{"idleCooldownSeconds":45}' > "$goal_config"
+./install.sh --apply --skip-packages >/dev/null
+python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["idleCooldownSeconds"] == 45' "$goal_config"
 test -f "$HOME/.hushlogin"
 test -x "$XDG_CONFIG_HOME/rex/scripts/rex-restore-pi"
 printf '\n-- pretend this is a user change\n' >> "$XDG_CONFIG_HOME/rex/init.lua"

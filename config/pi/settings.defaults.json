@@ -49,5 +49,7 @@
     "cacheMisses": true,
     "cacheWarming": true
   },
-  "doubleEscapeAction": "none"
+  "doubleEscapeAction": "none",
+  "quietStartup": true,
+  "externalEditor": "nvim"
 }

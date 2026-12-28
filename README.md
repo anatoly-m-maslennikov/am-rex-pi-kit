@@ -12,9 +12,10 @@ A portable macOS setup for Rex and Pi, with optional phone access through Pi Web
 
 | Area | What the kit provides |
 |---|---|
-| **Rex** | **⌘T** opens a tab in the focused pane’s directory. Native Pi’s `/name` updates the Rex tab label. Quiet login and Rex-only Kitty previews for Superfile are included. |
+| **Rex** | **⌘T** opens and focuses a new tab immediately after the current one, in the focused pane’s directory. Native Pi’s `/name` updates the Rex tab label. Quiet login and Rex-only Kitty previews for Superfile are included. |
 | **Pi floats** | `/btw [question]` opens a fresh, read-only Rex float with a short excerpt of the main conversation. `/fork` opens a separate saved copy of the conversation in a Rex float. |
-| **Pi shortcuts** | **Ctrl+Enter** submits or steers; **Enter** queues; **⌘⇧R** restores the queue. **Ctrl+R** opens the tree; **⌘⇧K/J** jumps between messages; **⌘⇧F** searches; **⌘⇧E** jumps to the end. **Ctrl+M** opens the model picker and **Ctrl+Shift+M** cycles effort. Double-Esc is disabled. |
+| **Pi shortcuts** | **Ctrl+Enter** submits or steers; **Enter** queues; **⌘⇧R** restores the queue. **Ctrl+R** opens the tree; **Ctrl+U/D** jumps between messages; **⌘⇧F** searches; **Ctrl+G** jumps to the end. **⌥M** opens the model picker and **⌥E** cycles effort. **Ctrl+S** interrupts and **Ctrl+L** clears the draft; exit with `/quit`. |
+| **Native timestamps** | User and assistant messages show local time at the top right, with the date on every message from before today. An optional version-specific patch adds timestamps to live messages as well as restored history. |
 | **Diagnostics and UI** | The pi-lens widget starts hidden, with diagnostics still enabled. Local pi-lens and pi-goal fixes are included as optional patches. The kit also includes Pi themes, optional renderer tweaks, and a 50,000-token compaction reserve for `openai-codex/gpt-6.2-sol`. |
 | **Goal mode** | The optional pi-goal patch isolates each session’s goal state, waits for the main session and subagents to be idle for a configurable period, and stops on blockers. When operator input is needed, Pi asks one question at a time. |
 | **Pi Web** | Phone access uses the same native Pi process for registered Rex chats, with no dedicated server tab. The loopback listener runs only while Rex.app is open. Large chats sync recent messages without the browser branch tree; the full history stays in native Pi. Browser-owned chats can open a companion tab in a uniquely matching Rex session. |

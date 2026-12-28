@@ -156,6 +156,10 @@ def set_up(installer, args):
             installer.copy(path, AGENT / folder / path.name)
     installer.update_json(settings_path, settings)
     installer.update_json(keys_path, keys)
+    goal_path = AGENT / 'pi-goal.json'
+    goal = read_json(goal_path)
+    merge_defaults(goal, read_json(SOURCE / 'pi/pi-goal.defaults.json'))
+    installer.update_json(goal_path, goal)
     installer.update_json(LENS, lens)
     if not (HOME / '.hushlogin').exists():
         installer.put(HOME / '.hushlogin', b'')

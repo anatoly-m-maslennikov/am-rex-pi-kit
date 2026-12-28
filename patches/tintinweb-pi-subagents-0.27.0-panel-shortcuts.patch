@@ -1,0 +1,33 @@
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -4280,6 +4280,19 @@
+     viewAgentConversation,
+     showSettings,
+   });
++  let visibleWidgetMode: Exclude<WidgetMode, "off"> = "background";
++  pi.registerShortcut("alt+a", {
++    description: "Toggle the above-editor Agents panel for this session",
++    handler: () => {
++      const mode = getWidgetMode();
++      if (mode !== "off") visibleWidgetMode = mode;
++      setWidgetMode(mode === "off" ? visibleWidgetMode : "off");
++    },
++  });
++  pi.registerShortcut("alt+shift+a", {
++    description: "Toggle the below-editor Fleet view for this session",
++    handler: () => { setFleetViewEnabled(!isFleetViewEnabled()); },
++  });
+   pi.registerCommand("agents", {
+     description: "Manage agents",
+     handler: async (_args, ctx) => { await showAgentsMenu(ctx); },
+--- a/src/ui/fleet-list.ts
++++ b/src/ui/fleet-list.ts
+@@ -610,7 +610,7 @@
+ 
+     const hint = this.active
+       ? "↑↓ select · enter view · esc back"
+-      : "esc to interrupt · ← for agents · ↓ to manage";
++      : "← for agents · ↓ to manage";
+     const lines: string[] = [];
+     const lineRoster: (number | undefined)[] = [];
+     const push = (line: string, rosterIndex?: number): void => {
