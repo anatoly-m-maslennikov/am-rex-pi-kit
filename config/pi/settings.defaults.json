@@ -28,7 +28,8 @@
   "defaultTools": [
     "+grep",
     "+find",
-    "+ls"
+    "+ls",
+    "+codemode"
   ],
   "autocompleteMaxVisible": 3,
   "collapseChangelog": true,

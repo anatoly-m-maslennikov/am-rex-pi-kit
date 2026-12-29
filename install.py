@@ -154,6 +154,8 @@ def set_up(installer, args):
     for folder, suffix in (('extensions', '*.ts'), ('themes', '*.json')):
         for path in sorted((SOURCE / 'pi' / folder).glob(suffix)):
             installer.copy(path, AGENT / folder / path.name)
+    plugin = SOURCE.parent / 'readline-word-case' / 'index.ts'
+    installer.copy(plugin, AGENT / 'extensions/readline-word-case.ts')
     installer.update_json(settings_path, settings)
     installer.update_json(keys_path, keys)
     goal_path = AGENT / 'pi-goal.json'
