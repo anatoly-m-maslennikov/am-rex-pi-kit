@@ -1,6 +1,42 @@
 --- a/src/index.ts
 +++ b/src/index.ts
-@@ -4280,6 +4280,19 @@
+@@ -448,7 +448,7 @@
+    * entry point. `ctx` carries only the warning a failed write notifies with,
+    * and the fleet list may be acting without one.
+    */
+-  function chooseViewerMarkdown(mode: ViewerMarkdownMode, ctx?: ExtensionCommandContext): void {
++  function chooseViewerMarkdown(mode: ViewerMarkdownMode, ctx?: ExtensionContext): void {
+     setViewerMarkdown(mode);
+     persistSettings(ctx, `Viewer markdown set to ${mode}`);
+   }
+@@ -3512,7 +3512,7 @@
+     return `${label} (→ ${resolvedFull.replace(/-\d{8}$/, "")})`;
+   }
+ 
+-  async function viewAgentConversation(ctx: ExtensionCommandContext, record: AgentRecord) {
++  async function viewAgentConversation(ctx: ExtensionContext, record: AgentRecord) {
+     if (!record.session) {
+       ctx.ui.notify(`Agent is ${record.status === "queued" ? "queued" : "expired"} — no session available.`, "info");
+       return;
+@@ -4234,7 +4234,7 @@
+    * value is session-only, and swallowing it here would leave a preference
+    * looking persisted when the next session will not have it.
+    */
+-  function persistSettings(ctx: ExtensionCommandContext | undefined, changeMsg: string): void {
++  function persistSettings(ctx: ExtensionContext | undefined, changeMsg: string): void {
+     const { message, level } = saveSnapshot(changeMsg);
+     // `ctx` is absent only on the fleet path between sessions, where
+     // `currentCtx` has been cleared and there is no UI to carry the warning to.
+@@ -4269,7 +4269,7 @@
+     if (mode !== was) workflowCards.redrawAll();
+   });
+ 
+-  const { showAgentsMenu } = createAgentsMenu({
++  const { showAgentsMenu, showRunningAgents } = createAgentsMenu({
+     pi,
+     manager,
+     scheduler,
+@@ -4280,6 +4280,23 @@
      viewAgentConversation,
      showSettings,
    });
@@ -17,9 +53,54 @@
 +    description: "Toggle the below-editor Fleet view for this session",
 +    handler: () => { setFleetViewEnabled(!isFleetViewEnabled()); },
 +  });
++  pi.registerShortcut("ctrl+a", {
++    description: "Open the Running agents picker",
++    handler: showRunningAgents,
++  });
    pi.registerCommand("agents", {
      description: "Manage agents",
      handler: async (_args, ctx) => { await showAgentsMenu(ctx); },
+--- a/src/ui/agents-menu.ts
++++ b/src/ui/agents-menu.ts
+@@ -10,7 +10,7 @@
+ 
+ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+-import { type ExtensionAPI, type ExtensionCommandContext, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
++import { type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
+ import { Container, type SettingItem, SettingsList, Spacer, Text } from "@earendil-works/pi-tui";
+ import { buildNewAgentFile, disableInContent, enableInContent, isEmptyStub, locateAgentFile, personalAgentsDir, projectAgentsDir, serializeAgentFile } from "../agent-file-toggle.js";
+ import type { AgentManager } from "../agent-manager.js";
+@@ -38,11 +38,11 @@
+   reloadCustomAgents(): void;
+   getModelLabel(type: string, registry?: ModelRegistry): string;
+   /** The conversation overlay, shared with the Workflows page. */
+-  viewAgentConversation(ctx: ExtensionCommandContext, record: AgentRecord): Promise<void>;
++  viewAgentConversation(ctx: ExtensionContext, record: AgentRecord): Promise<void>;
+   showSettings(ctx: ExtensionCommandContext): Promise<void>;
+ }
+ 
+-export function createAgentsMenu(deps: AgentsMenuDeps): { showAgentsMenu(ctx: ExtensionCommandContext): Promise<void> } {
++export function createAgentsMenu(deps: AgentsMenuDeps): { showAgentsMenu(ctx: ExtensionCommandContext): Promise<void>; showRunningAgents(ctx: ExtensionContext): Promise<void> } {
+   const { pi, manager, scheduler, workflowMenuDeps, isWorkflowsEnabled, reloadCustomAgents, getModelLabel, viewAgentConversation, showSettings } = deps;
+ 
+   async function showAgentsMenu(ctx: ExtensionCommandContext) {
+@@ -183,7 +183,7 @@
+     return agentTree(manager.listAgents().filter(a => a.workflowId === undefined));
+   }
+ 
+-  async function showRunningAgents(ctx: ExtensionCommandContext) {
++  async function showRunningAgents(ctx: ExtensionContext) {
+     const rows = runningAgentsRoster();
+     if (rows.length === 0) {
+       ctx.ui.notify("No agents.", "info");
+@@ -568,5 +568,5 @@
+     ctx.ui.notify(`Created ${targetPath}`, "info");
+   }
+ 
+-  return { showAgentsMenu };
++  return { showAgentsMenu, showRunningAgents };
+ }
 --- a/src/ui/fleet-list.ts
 +++ b/src/ui/fleet-list.ts
 @@ -610,7 +610,7 @@
